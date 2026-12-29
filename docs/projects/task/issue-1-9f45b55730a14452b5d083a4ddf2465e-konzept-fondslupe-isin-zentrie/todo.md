@@ -17,6 +17,7 @@ Basisbranch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-is
 - [x] Anforderungserweiterung — Milestone-/Walking-Skeleton-Auslieferungsstrategie, AK 23 und Nutzerentscheidungen 8–12 in `requirement.md` eingearbeitet (2026-12-29)
 - [x] Projektplan-Umplanung — 18 Implementierungs-Milestones mit eigenen Draft-PRs je Milestone, erste installierbare und MCP-aktualisierbare Pre-Release-Version in Schritt 3, ISIN-API-Vertrag in Schritt 5, erste reale Daten (HSBC) in Schritt 7, Linux-Zielinstallation in Schritt 18
 - [x] Erneute Planprüfung — unabhängige Prüfung der Milestone-Fassung am 2026-12-29: Projektplan vollständig nach Korrektur von sechs Verweisfehlern aus der mechanischen Umnummerierung
+- [x] Upgrade-/Sequenzierungs-ACs — neun Ergänzungen eingearbeitet (CLI `set-scopes`, Upgrade vorregistrierter ISIN in Schritt 7, Master-Schalter-Initialzustand, Issue-Nachholung, Reaktivierung verfrühter `unsupported`-Fälle, MCP-Scope-Upgrade, Bootstrap auf gefüllter Datenbank, UI-Übernahme bestehender Betriebsdaten) und fokussiert nachgeprüft: Projektplan vollständig
 - [ ] Entwicklungsschleife — wartet auf ausdrückliches Go des Auftraggebers
 - [ ] Projektarchiv
 - [ ] Aufräumen
