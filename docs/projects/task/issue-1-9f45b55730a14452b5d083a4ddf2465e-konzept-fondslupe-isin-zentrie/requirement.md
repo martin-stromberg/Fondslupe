@@ -1,6 +1,6 @@
 # Anforderung: Fondslupe — ISIN-zentrierter Holdings-Webservice mit Emittenten-Adaptern und Snapshot-Historie
 
-**Quelle:** `issue.md` (Aufgaben-ID 9f45b557-30a1-4452-b5d0-83a4ddf2465e, verknüpftes Issue #1), Entscheidungsstand 28.12.2026.
+**Quelle:** `issue.md` (Aufgaben-ID 9f45b557-30a1-4452-b5d0-83a4ddf2465e, verknüpftes Issue #1), Entscheidungsstand 29.12.2026 einschließlich der ergänzten Auslieferungsstrategie für frühe nutzbare Milestone-Releases.
 
 ## Ziel
 
@@ -11,6 +11,17 @@ Ein eigenständiger Webservice mit ISIN-zentrierter Abfrage von ETF-/Fondsbestä
 - Kann für einen Emittenten keine offene Quelle gefunden werden, entsteht ein Issue zur Adapter-Entwicklung; der Dienst antwortet ausdrücklich „nicht unterstützt" statt mit Lücken oder Schätzwerten.
 
 Fachlicher Hintergrund: ETF-/Fondsbestände sind für einen Look-Through des eigenen Depots notwendig (belegt durch die manuelle Analyse vom 28.12.2026, „Wahre Positionen", die versteckte Klumpenbildung durch Doppelhaltung direkter und indirekter Positionen sichtbar machte). Es gibt kein zentrales öffentliches Register für UCITS-Fondsbestände; die Emittenten veröffentlichen Bestände auf ihren eigenen Websites — jeder in eigener Technik, eigenem Format, eigener Aktualität. Diese Heterogenität soll nicht in konsumierenden Anwendungen (insbesondere FinanceManager) gelöst werden, weil die Adapter eine eigene Reparatur- und Release-Kadenz benötigen: Sie brechen, wann immer ein Emittent seine Website umbaut.
+
+## Auslieferungsstrategie: frühe nutzbare Milestones
+
+Ergänzende Produktentscheidung vom 29.12.2026: Das Projekt wird nicht als ein einzelner, erst spät mergebarer Großzustand ausgeliefert, sondern als Folge kleiner, jeweils mergefähiger Milestones. Ziel ist eine frühe installierbare und aktualisierbare Version, damit Betrieb, Updateweg, MCP-Zugang und FinanceManager-Anbindung parallel zur fachlichen Weiterentwicklung reifen können.
+
+- Die erste für Installation und Agentenbetrieb freigegebene Version dient zunächst der realen Betriebsprüfung auf der lokalen Testinstanz: Health, Persistenzgrundlage, Update-Workflow, Release-Artefakte und abgesicherter maschineller Zugang müssen früh unter realen Bedingungen funktionieren. Sie ist noch keine fachlich voll nutzbare Datenquelle.
+- Der Agent soll diese erste Version nutzen können, um den anwendungseigenen MCP-Zugang kontrolliert zu registrieren und spätere neue Versionen automatisiert einzuspielen. Daher gehören die Update-Steuerung über MCP und die echte Client-Token-Infrastruktur in den frühen Betriebs-Milestone — nicht erst in die späte Endausbaustufe.
+- Ein fester oder hart codierter API-Token ist ausdrücklich keine zulässige Zwischenlösung. Bereits diese erste für Installation und Agentenbetrieb freigegebene Version nutzt das endgültige Modell: zufällige opake Client-Tokens, serverseitig nur als Hash, mit Scopes und sofortiger Sperrbarkeit. Bis zur späteren Client-Verwaltungs-UI erfolgt die Provisionierung über einen lokalen, dokumentierten CLI-/Setup-Weg auf derselben Datenhaltung und demselben Authentifizierungsmodell.
+- Eine frühe ISIN-API ohne echte Emittentenabrufe ist nur ein Vertragsmeilenstein für parallel beginnende Konsumentenintegrationen (Authentifizierung, Polling, Zustände, Fehlerbehandlung). Die erste fachlich sinnvoll nutzbare Datenversion entsteht mit dem ersten realen validierten HSBC-Snapshot.
+- Sobald ein für die Anbindung geeignetes Release vorliegt, soll eine Linux-Installation auf derselben Linux-Maschine wie der produktive FinanceManager mit Reverse-Proxy-Anbindung aufgebaut werden. Details dieser Topologie bleiben maschinenlokal und werden nicht im öffentlichen Repository festgehalten.
+- Jeder Projektschritt beziehungsweise Milestone endet in einem eigenen Pull Request gegen `staging`. Ein solcher Pull Request wird bereits mit dem ersten Implementierungscommit als Draft erstellt und während des Milestones kontinuierlich aktualisiert; nach dem Merge entsteht das jeweilige Pre-Release. Der nächste Milestone beginnt mit einem neuen Pull Request.
 
 ## Fachliche Anforderungen
 
@@ -60,7 +71,8 @@ Fachlicher Hintergrund: ETF-/Fondsbestände sind für einen Look-Through des eig
 ### UI: Client-Verwaltung und Authentifizierung
 
 - Der Administrator verwaltet Clients (maschinelle Konsumenten wie den FinanceManager) als eigene Objekte: anlegen, umbenennen, sperren/entsperren, löschen.
-- Je Client erzeugt die UI ein opakes API-Token (256 Bit Entropie). Das Token wird einmalig bei Erstellung angezeigt und ist danach nicht mehr einsehbar; serverseitig wird ausschließlich der Hash gespeichert. Token-Rotation erzeugt ein neues Token und invalidiert das alte.
+- Je Client wird ein opakes API-Token (256 Bit Entropie) erzeugt. Das Token wird einmalig bei Erstellung angezeigt und ist danach nicht mehr einsehbar; serverseitig wird ausschließlich der Hash gespeichert. Token-Rotation erzeugt ein neues Token und invalidiert das alte.
+- Solange die Client-Verwaltungs-UI noch nicht ausgebaut ist, erfolgt die erstmalige Client-Provisionierung über einen lokalen, dokumentierten CLI-/Setup-Weg. Dieser Weg nutzt dasselbe Datenmodell, denselben Hash-/Scope-Mechanismus und dieselbe Auditierbarkeit wie die spätere UI; es entsteht kein abweichender oder später zu migrierender Sonderzugang. Die UI übernimmt später die Verwaltung genau dieser Clients.
 - Optional je Client: IP-Einschränkung (Liste erlaubter Quelladressen) als zweite Absicherung im LAN.
 - Pro Client sind sichtbar: letzte Nutzung (Zeitpunkt, Endpunkt), Status, Erstellungs-/Rotationsdatum.
 - Jeder Client erhält Endpunkt-Rechte (Scopes), die der Administrator einzeln freischaltet: mindestens `data:read` (aktuelle Bestände), `analysis:read` (Historie/Änderungen), `update:control` (Update-Status und -Steuerung), `admin` (Verwaltungs-Endpunkte). Ein Client ohne Scope kann nichts; neue Endpunktgruppen sind für bestehende Clients zunächst gesperrt (keine impliziten Rechte).
@@ -83,7 +95,7 @@ Fachlicher Hintergrund: ETF-/Fondsbestände sind für einen Look-Through des eig
 ### Update-Prozess und MCP
 
 - Automatisierter Update-Prozess von Anfang an: Integration von `msTools.Updater` bereits in der ersten Ausbaustufe (Entscheidung 9) — frühzeitig, damit Entwicklungs-Deployments der Testinstanz von Beginn an über denselben automatisierten Weg laufen wie später produktive. Architektur analog FinanceManager: Adaptermuster auf die Bibliothek (`IUpdateOrchestrator`-Implementierung über `msTools.Updater`, Referenz: `FinanceManager.Web/Services/Updates/`). Release-Prüfung gegen die GitHub-Releases des Fondslupe-Repos, Download mit Integritätsprüfung, kontrollierter Anwendungsneustart der Installation. Update-Status und -Verlauf sind in der UI sichtbar.
-- MCP-Endpunkt in der Anwendung (Entscheidungen 10/11): Ein Agent mit entsprechend freigeschaltetem Client kann den Update-Prozess steuern (Status lesen, Release-Prüfung anstoßen, Update auslösen, Verlauf lesen) und — bei zusätzlicher Freischaltung — Datenanalysen über denselben Zugang durchführen. Der FinanceManager-MCP-Ausbau (Token-Wizard, Rechteeditor, Audit-Sicht) ist die Referenz für Tiefe und UX dieser Verwaltung.
+- MCP-Endpunkt in der Anwendung (Entscheidungen 10/11): Ein Agent mit entsprechend freigeschaltetem Client kann den Update-Prozess steuern (Status lesen, Release-Prüfung anstoßen, Update auslösen, Verlauf lesen) und — bei zusätzlicher Freischaltung — Datenanalysen über denselben Zugang durchführen. Der FinanceManager-MCP-Ausbau (Token-Wizard, Rechteeditor, Audit-Sicht) ist die Referenz für Tiefe und UX dieser Verwaltung. Für die frühe Auslieferungsstrategie ist die Update-Steuerung über MCP Teil der ersten installierbaren Betriebsversion; die Datenanalyse-Fähigkeiten des MCP können später folgen.
 - Skill-Paket: Dem Benutzer wird auf der UI ein Download für einen Agenten-Skill angeboten — ein Zip-Archiv mit einem Skill, welcher die Funktionsweise des MCP erklärt und eventuell benötigte Tools enthält.
 - Auditierbarkeit: Client-Zugriffe — insbesondere update-auslösende — werden mit Client-Identität, Zeitpunkt und Endpunkt protokolliert und sind in der UI einsehbar.
 
@@ -167,7 +179,7 @@ Fachlicher Hintergrund: ETF-/Fondsbestände sind für einen Look-Through des eig
 - **Client-Konfiguration je Client:** opakes Token (nur Hash serverseitig), Scopes, optionale IP-Einschränkung.
 - **Betriebsmodus:** ausschließlich lokal/privat (kein öffentlicher Dienst); die Daten unterliegen den Nutzungsbedingungen der Emittenten.
 - **Release-Workflow:** Merge nach `staging` erzeugt Pre-Release, Merge nach `main` erzeugt Stable-Release; Windows- und Linux-Version je Release.
-- **Projekt-Draft-PR:** Mit dem ersten Commit wird ein Draft-Pull-Request gegen `staging` erstellt. Dieser Pull Request wird nach jedem Projektschritt aktualisiert, damit Checks frühzeitig und kontinuierlich ausgeführt werden.
+- **Milestone-Pull-Requests:** Das Projekt wird in mergefähige Milestones zerlegt. Jeder Milestone erhält einen eigenen Pull Request gegen `staging`; dieser wird bereits mit dem ersten Implementierungscommit des Milestones als Draft erstellt und während des Milestones kontinuierlich aktualisiert, damit Checks frühzeitig laufen. Nach erfolgreichem Review und Merge entsteht das zugehörige Pre-Release; der nächste Milestone erhält einen neuen Pull Request. Der bereits existierende Planungs-/Tracking-PR ist eine dokumentarische Baseline und kann vorab gemergt werden, erzeugt aber mangels Release-Workflow noch kein Release.
 - **Statussichtbarkeit:** Während der Entwicklung zeigt `status.html` zusätzlich den Fortschritt des aktiven Lifecycle einschließlich der Zwischenschritte des aktuellen Projektschritts.
 
 ## Akzeptanzkriterien
@@ -188,12 +200,13 @@ Fachlicher Hintergrund: ETF-/Fondsbestände sind für einen Look-Through des eig
 14. Der Update-Prozess ist über `msTools.Updater` integriert: Release-Prüfung, Download und Anwendung eines Updates auf der Testinstanz laufen automatisiert; der Vorgang ist über den MCP-Endpunkt durch einen berechtigten Client steuerbar und in der UI sichtbar.
 15. Die automatische Issue-Erstellung bei unbekanntem Emittenten nutzt ein auf das Fondslupe-Repo beschränktes GitHub-Token; das Token liegt in den maschinellen Secrets und nirgendwo sonst.
 16. Die iShares-Produkt-ID wird nach erstmaliger Auflösung aus dem lokalen Cache bedient; erst ein Abruf-Fehlschlag führt zur erneuten Auflösung.
-17. Der abschließende Pull Request zielt auf `staging`, und alle erforderlichen Checks sind erfolgreich.
+17. Jeder Milestone-Pull Request zielt auf `staging`; vor seinem Merge sind alle für den jeweiligen Stand erforderlichen Checks erfolgreich. Der letzte fachliche Milestone endet ebenfalls in einem erfolgreich geprüften Pull Request gegen `staging`.
 18. Der Merge des Pull Requests nach `staging` durch den Owner löst die Erstellung eines als Pre-Release gekennzeichneten GitHub-Releases aus; ein Merge nach `main` erzeugt ein Stable-Release. Beide Releases sind in GitHub herunterladbar.
 19. Jedes GitHub-Release enthält installierbare beziehungsweise ausführbare Artefakte für Windows und Linux.
 20. Das Repository enthält eine Installationsanleitung nach dem referenzierten Webserver-Setup-Pattern sowie die passenden übernommenen Git-Hooks aus der Pattern-Collection.
-21. Mit dem ersten Commit existiert ein Draft-Pull-Request gegen `staging`; nach jedem Projektschritt wird dieser Pull Request aktualisiert, sodass die verfügbaren Checks frühzeitig und kontinuierlich laufen.
+21. Jeder Implementierungs-Milestone besitzt von seinem ersten Implementierungscommit an einen eigenen Draft-Pull-Request gegen `staging`; dieser Pull Request wird bis zum Milestone-Abschluss kontinuierlich aktualisiert, sodass die verfügbaren Checks frühzeitig und wiederholt laufen. Nach dem Merge beginnt der nächste Milestone mit einem neuen Pull Request.
 22. Die projekteigene `status.html` zeigt während der Entwicklung zusätzlich den Lifecycle-Fortschritt und die Zwischenschritte des aktuellen Projektschritts.
+23. Die erste für Installation und Agentenbetrieb freigegebene Pre-Release-Version enthält den betrieblichen Walking Skeleton einschließlich abgesicherter Client-Token-Infrastruktur, lokalem CLI-/Setup-Provisionierungsweg, Update-Endpunkten und MCP-gesteuerter Update-Fähigkeit. Sie verwendet keinen festen oder hart codierten API-Token und ermöglicht dem Agenten die kontrollierte Registrierung eines eigenen Update-Clients.
 
 ## Explizite Nicht-Ziele
 
@@ -216,6 +229,11 @@ Keine ungeklärten offenen Fragen. Die ursprünglich offenen Punkte wurden durch
 5. **Teildeckung bei Spiegelquellen:** Teildeckung wird explizit ausgewiesen und mit eigenem Validierungsprofil geprüft; es wird keine 100-%-Gewichtssumme erwartet und keine Volldeckung vorgetäuscht.
 6. **Löschung von ISIN:** Die ausdrückliche Administrator-Löschung entfernt Bestände und Historie hart als bewusste append-only-Ausnahme; keine anonymisierte/tombstoned Historie. Das Löschereignis wird auditiert; Backups werden nicht rückwirkend verändert.
 7. **Bezug von `msTools.Updater`:** Es wird Variante B verwendet: repo-lokales `.nupkg`-Paketquellenmuster.
+8. **Auslieferung in Milestones:** Die bisherige Vorstellung eines einzelnen kontinuierlich fortgeschriebenen Implementierungs-PRs wird ersetzt durch eigene Draft-PRs je mergefähigem Milestone. Der bestehende Planungs-/Tracking-PR kann als dokumentarische Baseline gemergt werden, erzeugt aber noch kein Release.
+9. **Frühe Betriebsversion:** Die erste für Installation und Agentenbetrieb freigegebene Version soll Health, Persistenzgrundlage, Update-Workflow und MCP-Updatesteuerung enthalten. Sie dient der realen Betriebsprüfung und der Registrierung eines Agenten-Clients; sie ist nicht bereits die fachlich nutzbare Datenquelle.
+10. **Kein fester API-Token:** Auch frühe Zwischenversionen verwenden ausschließlich zufällige opake Client-Tokens nach dem endgültigen Sicherheitsmodell. Bis zur UI erfolgt die Provisionierung über einen lokalen CLI-/Setup-Weg.
+11. **Erste fachlich nutzbare Datenquelle:** Der HSBC-Verifikationsfall `IE00B4X9L533` reicht für die erste reale Datenversion aus. Eine vorherige leere ISIN-API ist nur ein Vertragsmeilenstein für die parallele FinanceManager-Integration.
+12. **Linux-Zieltopologie:** Sobald ein für die Anbindung geeignetes Release existiert, soll die Fondslupe auf derselben Linux-Maschine wie der produktive FinanceManager mit Reverse-Proxy-Anbindung installiert werden. Die konkrete erstmalige Installation ist noch aufzubauen und maschinenlokal zu dokumentieren.
 
 ## Belegte Vorgaben vs. Annahmen
 
@@ -229,7 +247,7 @@ Keine ungeklärten offenen Fragen. Die ursprünglich offenen Punkte wurden durch
 - Die Verifikationsfälle (sechs ISIN mit Emittenten und Zugängen) und die kritischen Befunde (Akamai-Bot-Schutz bei iShares, produkt-ID-zentrierte API, Community-Referenz `ucits-etf-issuer-holdings`, schnelle Alterung aktiver Fonds, Stichtag ≠ Abrufdatum).
 - Technologievorgaben (.NET/ASP.NET Core, SQLite, Blazor Server, `msTools.Updater` über repo-lokales `.nupkg`-Paketquellenmuster).
 - Release- und Lieferprozess (PR gegen `staging`, Pre-/Stable-Releases, Windows- und Linux-Versionen, Installationsanleitung nach Pattern-Collection, Git-Hooks aus der Pattern-Collection).
-- Alle 22 Akzeptanzkriterien übernommen beziehungsweise aus den Nutzerentscheidungen präzisiert.
+- Die ursprünglichen 22 Akzeptanzkriterien wurden übernommen beziehungsweise aus den Nutzerentscheidungen präzisiert; mit der ergänzten Auslieferungsstrategie wurde das zusätzliche Akzeptanzkriterium 23 zur ersten installierbaren Betriebsversion aufgenommen.
 
 ### Annahmen / interpretierende Einordnungen (nicht wörtlich belegt)
 
