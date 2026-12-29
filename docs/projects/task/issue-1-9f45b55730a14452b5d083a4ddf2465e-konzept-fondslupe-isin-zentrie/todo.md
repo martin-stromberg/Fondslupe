@@ -18,6 +18,10 @@ Basisbranch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-is
 - [x] Projektplan-Umplanung — 18 Implementierungs-Milestones mit eigenen Draft-PRs je Milestone, erste installierbare und MCP-aktualisierbare Pre-Release-Version in Schritt 3, ISIN-API-Vertrag in Schritt 5, erste reale Daten (HSBC) in Schritt 7, Linux-Zielinstallation in Schritt 18
 - [x] Erneute Planprüfung — unabhängige Prüfung der Milestone-Fassung am 2026-12-29: Projektplan vollständig nach Korrektur von sechs Verweisfehlern aus der mechanischen Umnummerierung
 - [x] Upgrade-/Sequenzierungs-ACs — neun Ergänzungen eingearbeitet (CLI `set-scopes`, Upgrade vorregistrierter ISIN in Schritt 7, Master-Schalter-Initialzustand, Issue-Nachholung, Reaktivierung verfrühter `unsupported`-Fälle, MCP-Scope-Upgrade, Bootstrap auf gefüllter Datenbank, UI-Übernahme bestehender Betriebsdaten) und fokussiert nachgeprüft: Projektplan vollständig
+- [x] Anforderungserweiterung 2 — GitHub-Projects-Fortschrittsverwaltung (AK 22 ersetzt), konfigurierbares automatisches Self-Update (AK 24), produktive Linux-Einrichtung als eigener Milestone mit erstem produktivem MCP-Update (AK 25) und fortgesetzte produktive Update-Überwachung je Version (AK 26) in `requirement.md` eingearbeitet (2026-12-29)
+- [x] Projektplan-Erweiterung — 19 Implementierungs-Milestones: neuer Schritt 8 (produktive Linux-Erstinstallation und erste produktive Update-Kette), Self-Update in Schritt 2, `Installierbare Version`-Ausweis je Schritt, Milestone-Release-Übersicht, GitHub-Projects-Gates ersetzen `status.html`; `steps.md` auf 19 Schritte regeneriert und `status.html` entfernt (2026-12-29)
+- [ ] Erneute fokussierte Planprüfung der Erweiterung
+- [ ] GitHub-Project anlegen und 19 Schritt-Items synchron zu `steps.md` erzeugen
 - [ ] Entwicklungsschleife — wartet auf ausdrückliches Go des Auftraggebers
 - [ ] Projektarchiv
 - [ ] Aufräumen
@@ -25,8 +29,8 @@ Basisbranch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-is
 
 ## Einstiegspunkt
 
-Die Planung ist abgeschlossen und geprüft. Der Projektplan liegt in der Milestone-Fassung mit 18 Implementierungs-Milestones vor: jeder Milestone erhält von seinem ersten Implementierungscommit an einen eigenen Draft-PR gegen `staging`; der Owner-Merge erzeugt das zugehörige Pre-Release. Der bestehende Draft-PR #2 ist die dokumentarische Planungsbaseline und enthält die geprüfte Planungsfassung. Fortsetzung nach dem ausdrücklichen Go für die Implementierung bei Schritt 1; unmittelbar vor Schrittbeginn sind `chain-evidence.md` und die leere `blocked.md`-Tabelle gemäß Projektplan zu erzeugen.
+Die Planung ist in der Milestone-Fassung mit 19 Implementierungs-Milestones erweitert und wird erneut fokussiert geprüft: jeder Milestone erhält von seinem ersten Implementierungscommit an einen eigenen Draft-PR gegen `staging`; der Owner-Merge erzeugt das zugehörige Pre-Release. Der bestehende Draft-PR #2 ist die dokumentarische Planungsbaseline und enthält die geprüfte Planungsfassung. Fortsetzung nach dem ausdrücklichen Go für die Implementierung bei Schritt 1; unmittelbar vor Schrittbeginn sind `chain-evidence.md` und die leere `blocked.md`-Tabelle gemäß Projektplan zu erzeugen.
 
 ## Umgebungsreferenz
 
-Laut Umgebungsbeschreibung der Entwicklungsmaschine, revisionierte lokale Beschreibung `Fondslupe.md` r2, geprüft am 2026-12-29. Inhalte werden nicht ins Repository kopiert. Die Linux-Zieltopologie (Fondslupe auf derselben Maschine wie der produktive FinanceManager, Reverse Proxy) ist entschieden, aber noch nicht aufgebaut; die lokale Umgebungsbeschreibung wird beim Aufbau fortgeschrieben.
+Laut Umgebungsbeschreibung der Entwicklungsmaschine, revisionierte lokale Beschreibung `Fondslupe.md` r4, geprüft am 2026-12-29; GitHub Projects ist darin als Projektverwaltungswerkzeug mit verifiziertem Zugriffsweg eingetragen. Inhalte werden nicht ins Repository kopiert. Die Linux-Zieltopologie (Fondslupe auf derselben Maschine wie der produktive FinanceManager, Reverse Proxy) ist entschieden, aber noch nicht aufgebaut; die lokale Umgebungsbeschreibung wird beim Aufbau fortgeschrieben.
