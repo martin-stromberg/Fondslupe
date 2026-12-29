@@ -9,22 +9,22 @@ Basisbranch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-is
 - [x] Bestandsaufnahme
 - [x] Projektplan
 - [x] Offene Punkte — Nutzerentscheidungen vom 2026-12-29 eingearbeitet
-- [x] Planprüfung — vierte unabhängige Prüfung am 2026-12-29: Projektplan vollständig
+- [x] Planprüfung — vierte unabhängige Prüfung am 2026-12-29: Projektplan vollständig (historische 17-Schritt-Fassung, archiviert als `project-plan-check.4.md`)
 - [x] Planungscommit — `plan: Fondslupe-Projektplan und Nachweisrahmen`
 - [x] Entwicklungsschritte-Tracking
 - [x] Integrationsziel/Upstream-Abgleich — initialer Abgleich ohne Fortschritt dokumentiert
 - [x] Verifikationsregister — initial leer angelegt
 - [x] Anforderungserweiterung — Milestone-/Walking-Skeleton-Auslieferungsstrategie, AK 23 und Nutzerentscheidungen 8–12 in `requirement.md` eingearbeitet (2026-12-29)
-- [ ] Projektplan-Umplanung — Umstellung auf 18 Implementierungs-Milestones mit eigenen Draft-PRs je Milestone, früher installierbarer Walking-Skeleton-Version in Schritt 3 und Linux-Zielinstallation in Schritt 18
-- [ ] Erneute Planprüfung — bisheriger Prüfbericht wird als `project-plan-check.4.md` archiviert, die umgeplante Fassung wird unabhängig erneut geprüft
-- [ ] Entwicklungsschleife
+- [x] Projektplan-Umplanung — 18 Implementierungs-Milestones mit eigenen Draft-PRs je Milestone, erste installierbare und MCP-aktualisierbare Pre-Release-Version in Schritt 3, ISIN-API-Vertrag in Schritt 5, erste reale Daten (HSBC) in Schritt 7, Linux-Zielinstallation in Schritt 18
+- [x] Erneute Planprüfung — unabhängige Prüfung der Milestone-Fassung am 2026-12-29: Projektplan vollständig nach Korrektur von sechs Verweisfehlern aus der mechanischen Umnummerierung
+- [ ] Entwicklungsschleife — wartet auf ausdrückliches Go des Auftraggebers
 - [ ] Projektarchiv
 - [ ] Aufräumen
 - [ ] Abschlusscommit
 
 ## Einstiegspunkt
 
-`requirement.md`, `inventory.md` und `project-plan.md` sind erstellt. Die Nutzerentscheidungen sind eingearbeitet. Der Projektplan wurde nach der Nutzerentscheidung vom 2026-12-29 auf eine Walking-Skeleton-/Milestone-Auslieferung umgestellt: 18 Implementierungs-Milestones mit jeweils eigenem Draft-PR gegen `staging`, erste installierbare und MCP-aktualisierbare Pre-Release-Version bereits in Schritt 3, ISIN-API-Vertrag in Schritt 5, erste reale Daten (HSBC) in Schritt 7, Linux-Zielinstallation auf der FinanceManager-Maschine in Schritt 18. Nach der erneuten Planprüfung folgen Aktualisierung des Planungsstands im Draft-PR #2 und anschließend das Warten auf das ausdrückliche Go für die Implementierung. Unmittelbar vor Schrittbeginn sind `chain-evidence.md` und die leere `blocked.md`-Tabelle gemäß Projektplan zu erzeugen.
+Die Planung ist abgeschlossen und geprüft. Der Projektplan liegt in der Milestone-Fassung mit 18 Implementierungs-Milestones vor: jeder Milestone erhält von seinem ersten Implementierungscommit an einen eigenen Draft-PR gegen `staging`; der Owner-Merge erzeugt das zugehörige Pre-Release. Der bestehende Draft-PR #2 ist die dokumentarische Planungsbaseline und enthält die geprüfte Planungsfassung. Fortsetzung nach dem ausdrücklichen Go für die Implementierung bei Schritt 1; unmittelbar vor Schrittbeginn sind `chain-evidence.md` und die leere `blocked.md`-Tabelle gemäß Projektplan zu erzeugen.
 
 ## Umgebungsreferenz
 
