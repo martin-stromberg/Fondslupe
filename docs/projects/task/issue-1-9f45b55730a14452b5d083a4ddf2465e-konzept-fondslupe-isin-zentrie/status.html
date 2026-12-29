@@ -46,7 +46,7 @@
 <body>
   <div class="card">
     <h1>Fondslupe — ISIN-zentrierter Holdings-Webservice</h1>
-    <div class="meta">Branch <code>task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie</code> · Stand 29.12.2026 20:30</div>
+    <div class="meta">Branch <code>task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie</code> · Stand 29.12.2026 20:33</div>
     <p class="overview">Die Fondslupe wird als eigenständiger, lokal beziehungsweise privat betriebener .NET-/ASP.NET-Core-Webservice mit SQLite-Persistenz und Blazor-Server-Oberfläche aufgebaut. Kernziel ist die ehrliche, ISIN-zentrierte Bereitstellung validierter ETF-/Fondsbestände: unbekannte ISIN werden registriert und asynchron erstbeschafft, unterstützte Fonds werden täglich versioniert erneuert, nicht unterstützte Emittenten werden ausdrücklich als `unsupported` ausgewiesen und lösen ein Adapter-Issue aus. Betroffen sind das neue öffentliche Repository, die HTTP-API, die einheitliche Client-/Scope-Sicherheit für HTTP und MCP, Emittenten-Adapter mit Fixture-Tests, Snapshot-Historie und Validierung, Hintergrundaktualisierung, Betriebsüberwachung, Update-Prozess über `msTools.Updater`, Verwaltungsoberfläche, Release-/Installationsprozess und die abstrakt bezeichnete Testinstanz.
 
 Ausgangslage ist ein Greenfield ohne Solution, Quellcode, Tests, Fixtures, CI-/Release-Workflows oder Installationsunterlagen. Die Planung nutzt daher die nachgewiesenen Muster aus FinanceManager und der Pattern-Collection, übernimmt aber keine ungeprüften technischen Detailentscheidungen. Konkrete Klassen-, Projekt- und Komponentenarchitektur bleibt den einzelnen Lifecycle-Planungen.</p>
