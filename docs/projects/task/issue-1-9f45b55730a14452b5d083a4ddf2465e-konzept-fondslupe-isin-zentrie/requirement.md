@@ -166,7 +166,7 @@ Ergänzende Produktentscheidung vom 29.12.2026: Das Projekt wird nicht als ein e
 
 ### Update-Prozess
 
-1. Release-Prüfung gegen die GitHub-Releases des Fondslupe-Repos (manuell angestoßen oder im Rahmen der Steuerung).
+1. Release-Prüfung gegen die GitHub-Releases des Fondslupe-Repos (manuell angestoßen, im Rahmen der Steuerung oder automatisch durch den konfigurierten zeitgesteuerten Self-Update-Impuls).
 2. Download mit Integritätsprüfung.
 3. Kontrollierter Anwendungsneustart der Installation.
 4. Steuerung und Verlauf über UI sowie — für berechtigte Clients — über den MCP-Endpunkt.
@@ -181,7 +181,7 @@ Ergänzende Produktentscheidung vom 29.12.2026: Das Projekt wird nicht als ein e
 - **Betriebsmodus:** ausschließlich lokal/privat (kein öffentlicher Dienst); die Daten unterliegen den Nutzungsbedingungen der Emittenten.
 - **Release-Workflow:** Merge nach `staging` erzeugt Pre-Release, Merge nach `main` erzeugt Stable-Release; Windows- und Linux-Version je Release.
 - **Milestone-Pull-Requests:** Das Projekt wird in mergefähige Milestones zerlegt. Jeder Milestone erhält einen eigenen Pull Request gegen `staging`; dieser wird bereits mit dem ersten Implementierungscommit des Milestones als Draft erstellt und während des Milestones kontinuierlich aktualisiert, damit Checks frühzeitig laufen. Nach erfolgreichem Review und Merge entsteht das zugehörige Pre-Release; der nächste Milestone erhält einen neuen Pull Request. Der bereits existierende Planungs-/Tracking-PR ist eine dokumentarische Baseline und kann vorab gemergt werden, erzeugt aber mangels Release-Workflow noch kein Release.
-- **Statussichtbarkeit:** Während der Entwicklung zeigt `status.html` zusätzlich den Fortschritt des aktiven Lifecycle einschließlich der Zwischenschritte des aktuellen Projektschritts.
+- **Statussichtbarkeit:** Während der Entwicklung wird der Fortschritt über das projektbezogene GitHub-Project veröffentlicht — je Entwicklungsschritt ein Projekt-Item mit synchronem Status und Verweis auf den zugehörigen Milestone-Pull-Request; die Zwischenschritte des aktiven Lifecycle sind am aktiven Schritt-Item beziehungsweise seinem verlinkten Pull Request nachvollziehbar.
 
 ## Akzeptanzkriterien
 
@@ -256,7 +256,7 @@ Keine ungeklärten offenen Fragen. Die ursprünglich offenen Punkte wurden durch
 - Die Verifikationsfälle (sechs ISIN mit Emittenten und Zugängen) und die kritischen Befunde (Akamai-Bot-Schutz bei iShares, produkt-ID-zentrierte API, Community-Referenz `ucits-etf-issuer-holdings`, schnelle Alterung aktiver Fonds, Stichtag ≠ Abrufdatum).
 - Technologievorgaben (.NET/ASP.NET Core, SQLite, Blazor Server, `msTools.Updater` über repo-lokales `.nupkg`-Paketquellenmuster).
 - Release- und Lieferprozess (PR gegen `staging`, Pre-/Stable-Releases, Windows- und Linux-Versionen, Installationsanleitung nach Pattern-Collection, Git-Hooks aus der Pattern-Collection).
-- Die ursprünglichen 22 Akzeptanzkriterien wurden übernommen beziehungsweise aus den Nutzerentscheidungen präzisiert; mit der ergänzten Auslieferungsstrategie wurde das zusätzliche Akzeptanzkriterium 23 zur ersten installierbaren Betriebsversion aufgenommen.
+- Die ursprünglichen 22 Akzeptanzkriterien wurden übernommen beziehungsweise aus den Nutzerentscheidungen präzisiert — Akzeptanzkriterium 22 wurde dabei von `status.html` auf die GitHub-Projects-Fortschrittsverwaltung umgestellt; mit der ergänzten Auslieferungsstrategie wurde das zusätzliche Akzeptanzkriterium 23 zur ersten installierbaren Betriebsversion aufgenommen. Die Akzeptanzkriterien 24 bis 26 leiten sich aus den Nutzerentscheidungen 14/15 her: konfigurierbares automatisches Self-Update, produktive Linux-Einrichtung als eigener Projektschritt mit erstem produktivem MCP-Update sowie fortgesetzte produktive Update-Überwachung je neuer Version.
 
 ### Annahmen / interpretierende Einordnungen (nicht wörtlich belegt)
 

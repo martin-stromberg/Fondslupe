@@ -20,8 +20,8 @@ Basisbranch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-is
 - [x] Upgrade-/Sequenzierungs-ACs — neun Ergänzungen eingearbeitet (CLI `set-scopes`, Upgrade vorregistrierter ISIN in Schritt 7, Master-Schalter-Initialzustand, Issue-Nachholung, Reaktivierung verfrühter `unsupported`-Fälle, MCP-Scope-Upgrade, Bootstrap auf gefüllter Datenbank, UI-Übernahme bestehender Betriebsdaten) und fokussiert nachgeprüft: Projektplan vollständig
 - [x] Anforderungserweiterung 2 — GitHub-Projects-Fortschrittsverwaltung (AK 22 ersetzt), konfigurierbares automatisches Self-Update (AK 24), produktive Linux-Einrichtung als eigener Milestone mit erstem produktivem MCP-Update (AK 25) und fortgesetzte produktive Update-Überwachung je Version (AK 26) in `requirement.md` eingearbeitet (2026-12-29)
 - [x] Projektplan-Erweiterung — 19 Implementierungs-Milestones: neuer Schritt 8 (produktive Linux-Erstinstallation und erste produktive Update-Kette), Self-Update in Schritt 2, `Installierbare Version`-Ausweis je Schritt, Milestone-Release-Übersicht, GitHub-Projects-Gates ersetzen `status.html`; `steps.md` auf 19 Schritte regeneriert und `status.html` entfernt (2026-12-29)
-- [ ] Erneute fokussierte Planprüfung der Erweiterung
-- [ ] GitHub-Project anlegen und 19 Schritt-Items synchron zu `steps.md` erzeugen
+- [x] Erneute fokussierte Planprüfung der Erweiterung — unabhängige Prüfung am 2026-12-29 (): zunächst lückenhaft mit drei punktuellen kaputt-Befunden (Zielschritt-18-Rest, fehlende Schritt-8-Abhängigkeit in Schritt 19, status.html-Rest in requirement.md) und zwei unbewiesen-Befunden; alle sechs Befunde einschließlich inventory.md-Hinweis korrigiert und maschinell nachverifiziert
+- [x] GitHub-Project angelegt — Project #6 am User-Account (https://github.com/users/martin-stromberg/projects/6) mit Statusfeld `Schrittstatus` und 19 Schritt-Items, alle synchron zu `steps.md` auf `Offen`; Rücklesen verifiziert (2026-12-29)
 - [ ] Entwicklungsschleife — wartet auf ausdrückliches Go des Auftraggebers
 - [ ] Projektarchiv
 - [ ] Aufräumen
