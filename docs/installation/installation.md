@@ -102,6 +102,28 @@ und keine echten Release-Nachweise. In den realen Release-Workflows werden die
 Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
 `releaseNotes` eingebettet.
 
+### npm-Sicherheitsbefund des Release-Toolings (Stand 2026-12-30)
+
+Die Release-Automation ist vollständig eine Entwicklungs-/CI-Abhängigkeit; `npm audit --omit=dev`
+meldet für produktiv installierte Abhängigkeiten keine Befunde. Im vollständigen
+Release-Tooling-Baum wurden ursprünglich 27 Befunde (23 moderate, 4 high) gemeldet. Die direkte
+`ajv`-Abhängigkeit wurde risikoarm von 8.17.1 auf 8.18.0 aktualisiert; 8.18.0 ist die erste
+Version, die die betreffende `$data`-ReDoS-Beobachtung schließt, und wurde am 2026-02-14
+veröffentlicht, also außerhalb der Sieben-Tage-Schutzfrist. Danach verbleiben
+26 Befunde (22 moderate, 4 high, 0 critical).
+
+Die verbleibenden Befunde liegen überwiegend in der von `semantic-release` beziehungsweise
+`@semantic-release/npm` eingebundenen gebündelten `npm`-Laufzeit (`tar`, `promzard`,
+`minimatch`/`glob`, `pacote`/`sigstore` und npm-interne Pakete). `npm audit fix` wurde
+ausgeführt, konnte diese gebündelten Abhängigkeiten aber nicht automatisch aktualisieren.
+Die von npm angebotene Gesamtbehebung erfordert `--force` beziehungsweise breaking
+Major-Wechsel (unter anderem den audit-seitig vorgeschlagenen, nicht vorwärtskompatiblen
+`semantic-release`-Zielstand) und wird deshalb hier bewusst nicht erzwungen. Eine Major-
+Erneuerung der semantic-release-Kette ist ein separater, mit Release-Prozessnachweisen
+zu planender Schritt; bis dahin ist dieser Restbefund nicht als produktiver
+Dependency-Nachweis, sondern als triagierter Release-Tooling-Befund zu lesen und bei
+jedem Dependency-Update erneut zu prüfen.
+
 ## Installations-/Dienstbetrieb-Matrix
 
 | Betriebsform | Artefaktform | Start/Neustart | Daten-/Logschreibpfade abstrakt | Update-/Rückkehrweg | Watchdog-Mechanismus | Reverse-Proxy/Loopback-Härtung | Smoke-Tests |
