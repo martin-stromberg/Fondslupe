@@ -202,7 +202,8 @@ internal sealed class FixtureEnvironment(string applicationDirectory) : IAutoUpd
     public string ApplicationDirectory { get; } = applicationDirectory;
 }
 
-/// <summary>Captures every formatted server log message so secret-hygiene probes can prove absence of attacker-controlled content.</summary>
+/// <summary>Captures every formatted server log message so secret-hygiene probes can prove absence of attacker-controlled content. The alias makes provider-specific filter rules (<c>Logging:Recording:LogLevel:*</c>) bind to this provider exactly the way <c>Logging:Console:LogLevel:*</c> binds to the aliased production console provider, so hostile provider-scoped configuration is exercised against the real .NET rule-selection path.</summary>
+[Microsoft.Extensions.Logging.ProviderAlias("Recording")]
 internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILoggerProvider
 {
     private readonly object _gate = new();

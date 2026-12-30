@@ -22,7 +22,7 @@ var builder = WebApplication.CreateBuilder(args);
 // path before any middleware can canonicalize it, so these categories receive a hard Warning floor
 // that operator Trace/Debug configuration cannot undermine. Verbose logging remains fully available
 // for every other category. Application/security audit events remain in the dedicated SQLite audit trail.
-builder.Services.AddSingleton<Microsoft.Extensions.Options.IPostConfigureOptions<LoggerFilterOptions>, FrameworkPathLogFilterEnforcement>();
+FrameworkPathLogFilterEnforcement.ApplyTo(builder.Services);
 
 var dataDirectory = FondslupePaths.ResolveDataDirectory(builder.Configuration, builder.Environment.ContentRootPath);
 var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirectory);

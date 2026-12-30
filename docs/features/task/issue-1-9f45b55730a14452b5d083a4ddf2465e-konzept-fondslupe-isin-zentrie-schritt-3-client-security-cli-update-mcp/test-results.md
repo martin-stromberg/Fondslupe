@@ -170,3 +170,25 @@ Nicht-vakuoeser Gegenbeweis ohne die Korrektur: Bei voruebergehend deaktivierter
 Funktionsregression: Alle 131 bisherigen Tests unveraendert gruen; die MCP-/HTTP-Guard-, Audit- und E2E-Proben nutzen weiterhin erzwungenes Trace-Logging und verlieren durch die Klemme keine eigene Nachweiskraft, weil ihre Assertionen auf den nicht geklemmten Kategorien (`ModelContextProtocol.*`, anwendungseigene) und dem nicht-leeren Mitschnitt aufsetzen.
 
 Gesamtlauf nach Korrekturrunde 3: `dotnet test Fondslupe.slnx --configuration Release --no-restore`: **132/132 bestanden, 0 Fehler, 0 uebersprungen** (zuvor 131). `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: sauber.
+
+## Korrektur Abnahme-Durchlauf 4 (Finalverifikation Schritt 3: Umgehungen 1 und 2)
+
+Beide Proben laufen gegen den echten `WebApplicationFactory`-Host; der `RecordingLoggerProvider` traegt nun `[ProviderAlias("Recording")]`, sodass provider-spezifische Regeln denselben echten Alias-Selektionspfad wie produktiv `Console` durchlaufen.
+
+| Probe | Regressionstest | Ergebnis |
+|-------|-----------------|----------|
+| Umgehung 1: provider-spezifische Breitregel `Logging:Recording:LogLevel:Microsoft.AspNetCore=Trace` und exakte Reproduktionsform `Logging:Console:LogLevel:Microsoft.AspNetCore=Trace` | `ForcedTraceLogging_RequestPathToken_NeverAppearsInAnyLogEntry` (erweiterte Worst-case-Konfiguration) | Bestanden: Token 0x im Mitschnitt bei allen fuenf Pfadvarianten |
+| Umgehung 1, verschärft: provider-spezifische Catch-all-Regeln `Logging:Recording/Console:LogLevel:Default=Trace` | Derselbe Test | Bestanden |
+| Umgehung 2: Wildcard `Microsoft.AspNetCore.R*uting.Matching.DfaMatcher` global und provider-spezifisch | Derselbe Test | Bestanden |
+| Wildcard-Varianten: `Microsoft.AspNetCore.Routing*` (trailing), `Microsoft.AspNetCore.Hosting.D*agnostics` (mitten im Praefix), `Microsoft.AspNetCore*` (namespacespannend) | Derselbe Test | Bestanden |
+| Bindungsschaerfe Umgehung 1: bei auf Warning gepinntem globalem Default muss Debug in nicht geklemmter `Microsoft.AspNetCore.NonClampedProbe` allein kraft provider-spezifischer Breitregel erscheinen | `HostileProviderAndWildcardRules_BindThroughStockRuleSelection_ButClampStillHolds` | Bestanden — Mechanismus nachweislich live im Testhost |
+| Bindungsschaerfe Umgehung 2: Debug in `Fondslupe.Tests.WildcardProbe` muss allein kraft Wildcard-Muster erscheinen | Derselbe Test | Bestanden |
+| Negativkontrolle: Debug ausserhalb aller Regeln verschwindet bei gepinntem Default | Derselbe Test | Bestanden — Attribution der Positivsichtungen eindeutig |
+| Klemme unter beiden aktiven Mechanismen: Debug in DfaMatcher/Hosting.Diagnostics unsichtbar; Warning in geklemmter Kategorie passiert (Boden ist keine Decke) | Derselbe Test | Bestanden |
+| Nicht-Vakuum-Waechter des Haupttests (nicht-leerer Mitschnitt, ungeklemmte Debug-Markierung sichtbar, geklemmte Direktmarkierung unsichtbar) | `ForcedTraceLogging_RequestPathToken_NeverAppearsInAnyLogEntry` | Bestanden |
+
+Gegenbeweis wiederholt: Bei deaktivierter `ApplyTo`-Registrierung schlugen beide Tests fehl; der Mitschnitt zeigte `Microsoft.AspNetCore.Routing.Matching.DfaMatcher|Debug`- und `Microsoft.AspNetCore.Hosting.Diagnostics`-Eintraege sowie die Probe-Token. Danach Registrierung wiederhergestellt und Gesamtlauf erneut gruen.
+
+Live-Gegenprobe Release-Build (Production, Loopback, reale Kestrel/Console-Pipeline, exakte Reproduktions-Umgebungsvariablen `Logging__Console__LogLevel__Microsoft.AspNetCore=Trace` und `Logging__LogLevel__Microsoft.AspNetCore.R*uting.Matching.DfaMatcher=Trace`): beide Token-Proben HTTP 401, Token 0-mal im 20-KiB-Console-Mitschnitt; zugleich 94 `dbug: Microsoft.AspNetCore.*`-Zeilen und `trce:`-Zeilen nicht geklemmter Kategorien im Mitschnitt — feindliche Konfiguration nachweislich aktiv, Klemme wirksam.
+
+Gesamtlauf nach Korrekturrunde 4: `dotnet test Fondslupe.slnx --configuration Release --no-restore`: **133/133 bestanden, 0 Fehler, 0 uebersprungen** (zuvor 132). `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: sauber.

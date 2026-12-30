@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Options;
+using System.Collections.Concurrent;
 
 namespace Fondslupe.Web.Security;
 
@@ -10,18 +10,23 @@ namespace Fondslupe.Web.Security;
 /// must be Warning rather than Information because the per-request hosting diagnostics emit their
 /// path-bearing starting/finished messages at Information level.
 /// <para>
-/// This is deliberately implemented as <see cref="IPostConfigureOptions{TOptions}"/> rather than a
-/// plain <c>AddFilter</c> call: filter resolution prefers the longest matching category prefix and,
-/// on equal length, the later rule. Post-configuration always runs after every configuration- and
-/// code-registered rule (including reloaded <c>appsettings.json</c> changes), so an operator
-/// Trace/Debug entry for these exact categories cannot undermine the floor. Rules that reach
-/// strictly beneath a clamped subtree are removed unless they are themselves at least as strict as
-/// the floor; rules for shorter prefixes (for example <c>Microsoft.AspNetCore</c> or the default
-/// level) intentionally remain effective for every other category, so operational Debug/Trace
-/// diagnostics stay available outside the path-carrying framework channels.
+/// Architecture: this is deliberately NOT implemented through <see cref="LoggerFilterOptions"/> rule
+/// manipulation. The .NET rule selection (<c>LoggerRuleSelector</c>) is too subtle to reproduce
+/// defensively: provider-specific matching rules always beat every global rule regardless of category
+/// length, category patterns support one <c>*</c> wildcard with literal prefix/suffix splitting, and
+/// the longer/last-rule tie-breaking interacts with both. The final-verification live probes proved
+/// that rule surgery against this semantics degenerates into whack-a-mole: a provider-specific broad
+/// rule (<c>Logging:Console:LogLevel:Microsoft.AspNetCore=Trace</c>) and a wildcard rule
+/// (<c>Microsoft.AspNetCore.R*uting.Matching.DfaMatcher</c>) both bypassed global floor rules.
+/// Instead the enforcement wraps the <see cref="ILoggerFactory"/> service itself: every logger for a
+/// clamped category passes through a purely subtractive clamp that discards entries below the floor
+/// and reports them as disabled — after all rule evaluation, independent of providers, aliases,
+/// wildcards, configuration reloads and even code-registered filter rules. The clamp can never
+/// re-enable anything, so no configuration can undermine it, while the operator rule system keeps
+/// its exact stock semantics for every other category (including provider-specific tuning).
 /// </para>
 /// </summary>
-internal sealed class FrameworkPathLogFilterEnforcement : IPostConfigureOptions<LoggerFilterOptions>
+internal static class FrameworkPathLogFilterEnforcement
 {
     /// <summary>
     /// Framework category subtrees whose verbose diagnostic messages can contain raw request paths:
@@ -34,6 +39,9 @@ internal sealed class FrameworkPathLogFilterEnforcement : IPostConfigureOptions<
     /// <item><c>Microsoft.AspNetCore.Server.Kestrel</c> — bad-request diagnostics embed escaped raw request-line bytes; transport trace output can contain header values such as the request target.</item>
     /// <item><c>Microsoft.AspNetCore.Server.IIS</c> — the in-process IIS server mirrors Kestrel-style connection and bad-request diagnostics when the application is hosted behind IIS.</item>
     /// </list>
+    /// Matching is intentionally the same plain ordinal-ignore-case prefix semantics the framework
+    /// itself uses for category matching — but applied at the factory boundary, where no wildcard or
+    /// provider indirection exists: the concrete emitting category string is matched directly.
     /// </summary>
     internal static readonly string[] ClampedCategoryPrefixes =
     [
@@ -48,42 +56,118 @@ internal sealed class FrameworkPathLogFilterEnforcement : IPostConfigureOptions<
 
     private const LogLevel Floor = LogLevel.Warning;
 
-    public void PostConfigure(string? name, LoggerFilterOptions options)
+    /// <summary>
+    /// Installs the clamping factory decorator. The concrete <see cref="LoggerFactory"/> is registered
+    /// as itself so the container activates it with exactly the same constructor selection the stock
+    /// <c>ILoggerFactory</c> mapping would have used; the appended <see cref="ILoggerFactory"/>
+    /// registration wins single-service resolution and wraps it. Operator rules, provider aliases and
+    /// configuration reloads keep their exact stock behavior inside the real factory — the clamp only
+    /// ever subtracts messages beneath the floor in the clamped subtrees.
+    /// </summary>
+    /// <param name="services">The service collection whose <see cref="ILoggerFactory"/> registration is decorated.</param>
+    public static void ApplyTo(IServiceCollection services)
     {
-        // Neutralize any rule - configuration- or code-defined, global or provider-specific - that
-        // reaches into a clamped subtree and would re-enable verbose logging beneath the floor.
-        // Rules that are themselves at least as strict as the floor are harmless and stay untouched.
-        for (var index = options.Rules.Count - 1; index >= 0; index--)
-        {
-            var rule = options.Rules[index];
-            if (rule.CategoryName is { Length: > 0 } category
-                && ReachesIntoClampedSubtree(category)
-                && rule.LogLevel is null or < Floor)
-            {
-                options.Rules.RemoveAt(index);
-            }
-        }
-
-        // Append the floor rules last. No configuration can express a longer matching prefix than the
-        // exact emitting framework category, and any such exact-prefix rule inside the subtree was
-        // removed above, so this floor is final for these categories regardless of operator settings.
-        foreach (var prefix in ClampedCategoryPrefixes)
-        {
-            options.Rules.Add(new LoggerFilterRule(null, prefix, Floor, null));
-        }
+        services.AddSingleton<LoggerFactory>();
+        services.AddSingleton<ILoggerFactory>(serviceProvider =>
+            new ClampingLoggerFactory(serviceProvider.GetRequiredService<LoggerFactory>()));
     }
 
-    private static bool ReachesIntoClampedSubtree(string ruleCategory)
+    internal static bool IsClampedCategory(string categoryName)
     {
         foreach (var prefix in ClampedCategoryPrefixes)
         {
-            if (ruleCategory.Length >= prefix.Length
-                && ruleCategory.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (categoryName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Decorating factory: loggers for clamped categories are wrapped in a subtractive clamp, every
+    /// other category is passed through untouched. The inner factory remains fully responsible for
+    /// provider dispatch, rule evaluation, scopes and reload handling.
+    /// </summary>
+    private sealed class ClampingLoggerFactory : ILoggerFactory
+    {
+        private readonly ILoggerFactory _inner;
+        private readonly ConcurrentDictionary<string, ILogger> _clampedLoggers = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Initializes the decorator over the fully configured stock factory.
+        /// </summary>
+        /// <param name="inner">The real factory that keeps owning provider dispatch, rules and scopes.</param>
+        public ClampingLoggerFactory(ILoggerFactory inner)
+        {
+            _inner = inner;
+        }
+
+        /// <inheritdoc/>
+        public ILogger CreateLogger(string categoryName)
+        {
+            ArgumentNullException.ThrowIfNull(categoryName);
+            if (!IsClampedCategory(categoryName))
+            {
+                return _inner.CreateLogger(categoryName);
+            }
+
+            return _clampedLoggers.GetOrAdd(
+                categoryName,
+                static (name, factory) => new ClampingLogger(factory.CreateLogger(name)),
+                _inner);
+        }
+
+        /// <inheritdoc/>
+        public void AddProvider(ILoggerProvider provider) => _inner.AddProvider(provider);
+
+        public void Dispose()
+        {
+            // The container owns and disposes the inner factory instance; this decorator must not
+            // dispose it a second time.
+        }
+    }
+
+    /// <summary>
+    /// Purely subtractive clamp: entries beneath the floor in a clamped category are discarded before
+    /// they reach any provider, no matter which rule, wildcard, provider alias or filter selected
+    /// them. Entries at or above the floor pass through with their original level semantics.
+    /// </summary>
+    private sealed class ClampingLogger : ILogger
+    {
+        private readonly ILogger _inner;
+
+        /// <summary>
+        /// Initializes the clamp over a logger of a clamped category.
+        /// </summary>
+        /// <param name="inner">The stock logger produced by the real factory.</param>
+        public ClampingLogger(ILogger inner)
+        {
+            _inner = inner;
+        }
+
+        /// <inheritdoc/>
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => _inner.BeginScope(state);
+
+        /// <inheritdoc/>
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= Floor && _inner.IsEnabled(logLevel);
+
+        /// <inheritdoc/>
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel < Floor)
+            {
+                return;
+            }
+
+            _inner.Log(logLevel, eventId, state, exception, formatter);
+        }
     }
 }
