@@ -3,7 +3,7 @@
 ## unbewiesen
 
 - Dieses Review entstand im selben Entwicklungslauf und ist keine unabhängige Instanz. Es wurde trotzdem als eigene Prüfrolle gegen Enddiff, Sicherheitsgrenzen, Fehlerpfade, Testseams und öffentliche Repository-Hygiene ausgeführt.
-- Der endgültige PR-CI-Nachweis liegt zum Zeitpunkt der Artefakterstellung noch nicht vor; lokale Build-/Test-/Formatnachweise sind in `test-results.md` dokumentiert.
+- Zum Zeitpunkt der ersten Artefakterstellung lag der PR-CI-Nachweis noch nicht vor. Inzwischen ist er für den Implementierungscommit `32229a7` im Lauf `52818339326` vollständig erfolgreich; lokale Build-/Test-/Formatnachweise und die CI-Einzelheiten sind in `test-results.md` dokumentiert.
 
 ## kaputt
 

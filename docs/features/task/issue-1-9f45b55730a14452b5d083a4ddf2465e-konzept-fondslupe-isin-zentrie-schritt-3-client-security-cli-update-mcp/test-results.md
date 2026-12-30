@@ -23,8 +23,12 @@ Keine offenen Testfragen.
 | Paketsicherheitsprüfung | `dotnet list package --vulnerable` im Lauf des Schrittes | Keine anfälligen Pakete gemeldet |
 | Windows-Package-Smoke-Syntax | PowerShell-Parserprüfung für `scripts/Test-WindowsPackageSmoke.ps1` | Keine Syntaxfehler |
 | Linux-Package-Smoke-Syntax | `bash -n scripts/test-linux-package-smoke.sh` | Exit 0 |
+| Finale lokale Gesamtvalidierung nach allen Nachhärtungen | `dotnet format Fondslupe.slnx --verify-no-changes --no-restore` und `dotnet test Fondslupe.slnx --configuration Release --no-restore` | Format Exit 0; Release-Tests erneut **114/114 erfolgreich**, 0 Fehler, 0 übersprungen |
+| Tokenhygiene des Arbeitsbaums | UTF-8-Textscan auf tokenförmige Literale `flup_[A-Za-z0-9_-]{43}` außerhalb von `.git`, `bin`, `obj`, `node_modules` | **0 Treffer** |
+| Strict-Pre-Push-Qualitätsgates | `python githooks/no-notimplemented-check.py --all --strict`, Razor- und Enum-Prüfung durch den Hook | Alle Gates bestanden; kein Stub-/Razor-/Enum-Befund |
+| PR-Checks des Implementierungsstands `32229a7` | `gh pr checks 5 --watch --fail-fast`, GitHub Actions Run `52818339326` | Alle sieben Kontexte erfolgreich: `pr-static-quality`, `pr-build-test`, `pr-security-scan`, `pr-package-build`, `pr-package-smoke-linux`, `pr-package-smoke-windows`, `pr-package-smoke` |
 
-Die endgültigen PR-Checks sind zusätzlich am Draft-PR zu beobachten und ersetzen nicht diese lokale Abnahme.
+Die PR-Checks ersetzen nicht diese lokale Abnahme. Nach dem Projektbranch-Amendment wurde der abgeschlossene Schritt-3-Stand in den noch ungemergten Projektintegrations-PR #5 integriert; PR #7 wurde durch den Fast-forward der Schritt-2-Integrationsbasis automatisch als gemergt markiert. Der oben belegte CI-Lauf `52818339326` prüfte den Implementierungscommit `32229a7` einschließlich der Paket-CLI-Proben. Dieser Abschnitt ist ein Dokumentations-Nachtrag ohne Codeänderung.
 
 ## Neue/erweiterte Testbereiche
 
@@ -93,7 +97,7 @@ Die Skripte `scripts/Test-WindowsPackageSmoke.ps1` und `scripts/test-linux-packa
 - `clients create` mit `update:control` gegen ein temporäres Datenverzeichnis;
 - `clients list` und Prüfung, dass der einmalig ausgegebene Klartexttoken nicht in der Listenausgabe erscheint;
 
-Die verbindliche Ausführung dieser plattformspezifischen Paketproben erfolgt in den CI-Checks. Lokal wurden beide Skripte syntaxgeprüft.
+Die verbindliche Ausführung dieser plattformspezifischen Paketproben erfolgte im CI-Lauf `52818339326` für Commit `32229a7`: `pr-package-smoke-linux` und `pr-package-smoke-windows` sowie das aggregierende `pr-package-smoke`-Ergebnis waren erfolgreich. Lokal wurden beide Skripte zusätzlich syntaxgeprüft.
 
 ## Sichtprüfung von Abnahme-Screenshots
 

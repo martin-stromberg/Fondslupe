@@ -56,7 +56,7 @@ Keine offenen Planfragen.
 | 3.11 | Erfüllt | `McpUpdateEndpointTests`: Streamable HTTP, exakt vier Tools, gleiche Token-/Scope-/Auditsemantik, Dispatch zur selben Orchestrierung wie HTTP. |
 | 3.12 | Erfüllt | `McpEndpoint_ListsExactlyTheFourUpdateTools_AndNoDataOrOperationsTools` und Quelltextinspektion von `Program.cs`/`UpdateMcpTools.cs`; keine Datenanalyse-/Operations-MCP-Werkzeuge. |
 | 3.13 | Erfüllt lokal | `CliProvisionedClient_DrivesHttpAndMcpUpdateFlow_WithConsistentAuditAndNoPlaintextToken` plus Paralleltests. Der E2E-Pfad nutzt CLI, HTTP, MCP, SQLite und reale msTools-Releaseverarbeitung bis zur bewusst inerten Prozess-/Installer-Grenze. |
-| 3.14 | Erfüllt | Package-Smoke-Skripte enthalten verpackte CLI-Proben; Dokumentation beschreibt abstrakte Provisionierung, MCP-Registrierung und Update-Steuerung ohne Infrastrukturdetails. CI-Bestätigung bleibt PR-Check-Nachweis. |
+| 3.14 | Erfüllt | Package-Smoke-Skripte enthalten verpackte CLI-Proben; Dokumentation beschreibt abstrakte Provisionierung, MCP-Registrierung und Update-Steuerung ohne Infrastrukturdetails. CI-Bestätigung liegt für den Implementierungscommit `32229a7` im Lauf `52818339326` vor: beide Paket-Smoke-Plattformen und das aggregierte Package-Smoke-Gate sind erfolgreich. |
 | 3.15 | Extern offen | Nicht lokal beweisbar; in projektweitem `pending-verification.md` registriert. |
 | 3.16 | Extern offen | Nicht lokal beweisbar; erfordert zwei echte aufeinanderfolgende Pre-Releases und eine reale Testinstanz; in `pending-verification.md` registriert. |
 
