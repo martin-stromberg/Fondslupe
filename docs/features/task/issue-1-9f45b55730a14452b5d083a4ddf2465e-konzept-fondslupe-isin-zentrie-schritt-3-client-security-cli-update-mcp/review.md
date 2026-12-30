@@ -122,17 +122,17 @@ Regressionstests: `McpEndpoint_RejectsUnsupportedTokenProtocolVersion_WithoutEch
 
 Korrigiert in `McpJsonRpcGuard.cs:670-701`. Die Wahl faellt **nicht** auf rein numerische ids, weil MCP String-ids ausdruecklich als gleichwertige Request-id-Form vorsieht und fremde Agenten sie legitim verwenden koennen. Stattdessen sind String-ids kurz, rein ASCII-printable und tokenformfest; zusaetzlich ist die frueher private Tokenformpruefung als gemeinsame `MachineTokenShape`-Hilfe extrahiert (`MachineTokenShape.cs:4`, Wiederverwendung in `ClientSecurityStore.cs:735`). U+0085/U+009F/U+2028/U+2029/U+202E sind damit genauso ausgeschlossen wie reale `flup_`-Tokens. Numerische ids sind nicht-negative int64-Ganzzahlen.
 
-Regressionstests: `McpEndpoint_RejectsTokenShapedAndNonAsciiStringIds_WithoutEchoInResponseOrLogs` und `McpEndpoint_EnforcesMcpIdPresenceRules` (`McpUpdateEndpointTests.cs:416`, `:449`), jeweils mit echtem provisioniertem Token und nicht-leerem Trace-Log-Mitschnitt.
+Regressionstests: `McpEndpoint_RejectsTokenShapedAndNonAsciiStringIds_WithoutEchoInResponseOrLogs` und `McpEndpoint_EnforcesMcpIdPresenceRules` (`McpUpdateEndpointTests.cs:421`, `:454`), jeweils mit echtem provisioniertem Token und nicht-leerem Trace-Log-Mitschnitt.
 
 ### Abweichung 3 (niedrig): doppelte Schluessel/Schemaabweichungen/HTTP 500
 
 Korrigiert durch rekursive Duplikatserkennung auf allen Objektebenen (`McpJsonRpcGuard.cs:704-731`), strikt case-sensitive vollstaendige Umschlag-/Paramschluessel (`:462-577`), Ausnahme-Fail-closed im Guard und kanonische Reserialisierung. Grossgeschriebenes `ClientInfo`, doppelte `method`/`clientInfo`/`capabilities` und unbekannte Extension-Schluessel werden vor dem SDK konstant abgelehnt. Der letzte MCP-Ausnahmepfad liefert hoechstens den konstanten `CanonicalInternalErrorBody` ohne unkontrollierten Inhalt.
 
-Regressionstests: `McpEndpoint_RejectsDuplicateKeysAndCaseVariantInitializeSchema_Without500OrEcho` und `McpEndpoint_RejectsFreeformExtensionFieldsAcrossTheWholeSchema_WithoutEcho` (`McpUpdateEndpointTests.cs:473`, `:506`).
+Regressionstests: `McpEndpoint_RejectsDuplicateKeysAndCaseVariantInitializeSchema_Without500OrEcho` und `McpEndpoint_RejectsFreeformExtensionFieldsAcrossTheWholeSchema_WithoutEcho` (`McpUpdateEndpointTests.cs:478`, `:511`).
 
 ### Zusaetzliche systematische Transportabdeckung
 
-Die Transportanalyse fand zusaetzliche, nicht in den drei Abweichungen genannte SDK-Echoeingaben. Sie wurden im selben Vertrauensgrenzenmodell geschlossen: tokenfoermige `MCP-Protocol-Version`-, Session- und Resume-Header werden vor dem SDK abgelehnt; 2026er Routing-Header werden entfernt; Accept/Content-Type werden validiert/kanonisiert; initialize-Header/Body-Mismatches werden kanonisch abgelehnt. Tests: `McpEndpoint_ValidatesAndCanonicalizesTransportHeaders_WithoutEcho` und `McpEndpoint_InitializeProtocolHeaderMustMatchBodyConstant` (`McpUpdateEndpointTests.cs:538`, `:575`). Der erste Test enthaelt bewusst einen tokenhaltigen Content-Type und beweist gleichzeitig, dass die deaktivierte Hostingdiagnostik diesen nicht mehr im Trace-Mitschnitt niederlegt.
+Die Transportanalyse fand zusaetzliche, nicht in den drei Abweichungen genannte SDK-Echoeingaben. Sie wurden im selben Vertrauensgrenzenmodell geschlossen: tokenfoermige `MCP-Protocol-Version`-, Session- und Resume-Header werden vor dem SDK abgelehnt; 2026er Routing-Header werden entfernt; Accept/Content-Type werden validiert/kanonisiert; initialize-Header/Body-Mismatches werden kanonisch abgelehnt. Tests: `McpEndpoint_ValidatesAndCanonicalizesTransportHeaders_WithoutEcho` und `McpEndpoint_InitializeProtocolHeaderMustMatchBodyConstant` (`McpUpdateEndpointTests.cs:543`, `:580`). Der erste Test enthaelt bewusst einen tokenhaltigen Content-Type und beweist gleichzeitig, dass die deaktivierte Hostingdiagnostik diesen nicht mehr im Trace-Mitschnitt niederlegt.
 
 ## Abweichungen und bewusste Grenzen
 
