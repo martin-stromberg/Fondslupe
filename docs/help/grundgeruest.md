@@ -42,6 +42,7 @@ außerprozessualen Watchdog.
 | `Fondslupe:Update:ScheduledTimeUtc` | Täglicher Impuls in UTC (`HH:mm`); leer = Intervallbetrieb | `02:30` |
 | `Fondslupe:Update:CheckIntervalMinutes` | Intervall im Intervallbetrieb | `360` |
 | `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
+| `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter | `600` |
 
 Die Update-Steuerung ist in diesem Stand bewusst nicht als ungeschützter HTTP-Endpunkt
 geöffnet. Der automatische Impuls nutzt intern dieselbe Orchestrierung wie spätere

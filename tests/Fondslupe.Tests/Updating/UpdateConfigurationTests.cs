@@ -124,7 +124,7 @@ public sealed class UpdateConfigurationTests
     public void UpdateEnums_HaveExplicitTestCoverageForRepositoryHook()
     {
         Assert.Equal(2, Enum.GetValues<UpdateTriggerKind>().Length);
-        Assert.Equal(5, Enum.GetValues<UpdateOperationKind>().Length);
+        Assert.Equal(6, Enum.GetValues<UpdateOperationKind>().Length);
         Assert.Equal(3, Enum.GetValues<RestartHostPlatform>().Length);
         Assert.All(Enum.GetValues<UpdateTriggerKind>(), value => Assert.False(string.IsNullOrWhiteSpace(value.ToString())));
         Assert.All(Enum.GetValues<UpdateOperationKind>(), value => Assert.False(string.IsNullOrWhiteSpace(value.ToString())));

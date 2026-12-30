@@ -27,6 +27,9 @@ public enum UpdateOperationKind
 
     /// <summary>Application of an already downloaded package.</summary>
     Apply,
+
+    /// <summary>Rollback of the previous application and database state after a failed detached installation.</summary>
+    Rollback,
 }
 
 /// <summary>Effective machine-readable self-update settings.</summary>

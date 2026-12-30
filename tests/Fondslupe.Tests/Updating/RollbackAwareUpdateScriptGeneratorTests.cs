@@ -28,6 +28,9 @@ public sealed class RollbackAwareUpdateScriptGeneratorTests : TempDirectoryTest
         Assert.Contains("Test-UpdateHealth", script);
         Assert.Contains("$response.status -eq 'ok' -and $response.version -eq $expectedVersion", script);
         Assert.Contains("Set-Content -LiteralPath $failedMarkerPath", script);
+        Assert.Contains("Write-InstallationResultMarker", script);
+        Assert.Contains("rollbackAttempted", script);
+        Assert.Contains("databaseBackup", script);
         Assert.Contains("Remove-Item -LiteralPath $lockPath", script);
         Assert.Contains("Remove-Item -LiteralPath $descriptorPath", script);
         Assert.Contains("appsettings.Production.json", script);
@@ -90,6 +93,10 @@ public sealed class RollbackAwareUpdateScriptGeneratorTests : TempDirectoryTest
         Assert.Contains("hashlib.sha256", script);
         Assert.Contains("p.get(\"status\")==\"ok\" and p.get(\"version\")==os.environ[\"EXPECTED_VERSION\"]", script);
         Assert.Contains("FAILED_MARKER_PATH", script);
+        Assert.Contains("write_result_marker", script);
+        Assert.Contains("rollbackAttempted", script);
+        Assert.Contains("databaseBackup", script);
+        Assert.Contains("RESULT_MARKER_PATH", script);
         Assert.Contains("rm -f \"$LOCK_PATH\" \"$DESCRIPTOR_PATH\"", script);
         Assert.DoesNotContain("__ZIP_PATH__", script);
         Assert.DoesNotContain("__DATABASE_BACKUP_PATH__", script);
@@ -239,6 +246,14 @@ public sealed class RollbackAwareUpdateScriptGeneratorTests : TempDirectoryTest
         await Task.WhenAll(stdout, stderr);
         Assert.NotEqual(0, process.ExitCode);
         Assert.True(File.Exists(packageStore.FailedMarkerPath));
+        var resultMarkerPath = UpdateInstallationAudit.GetResultMarkerPath(packageStore.RootDirectory);
+        Assert.True(File.Exists(resultMarkerPath));
+        using var resultMarker = JsonDocument.Parse(await File.ReadAllTextAsync(resultMarkerPath));
+        Assert.Equal(1, resultMarker.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("Failed", resultMarker.RootElement.GetProperty("outcome").GetString());
+        Assert.True(resultMarker.RootElement.GetProperty("rollbackAttempted").GetBoolean());
+        Assert.True(resultMarker.RootElement.GetProperty("rollbackSucceeded").GetBoolean());
+        Assert.Equal(databaseBackupPath, resultMarker.RootElement.GetProperty("databaseBackup").GetProperty("path").GetString());
         Assert.False(File.Exists(packageStore.LockPath));
         Assert.False(File.Exists(packageStore.DescriptorPath));
         Assert.True(Directory.Exists(appRoot));

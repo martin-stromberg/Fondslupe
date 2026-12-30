@@ -15,6 +15,7 @@ builder.Services.AddRazorComponents()
 builder.Services.AddSingleton<DatabaseInitializer>();
 builder.Services.AddSingleton<DatabaseBackupService>();
 builder.Services.AddSingleton<UpdateHistoryStore>();
+builder.Services.AddSingleton<UpdateInstallationReconciler>();
 builder.Services.AddSingleton(updateSettings);
 builder.Services.AddSingleton<SelfUpdateCoordinator>();
 builder.Services.AddSingleton(TimeProvider.System);
@@ -64,6 +65,9 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 // A failure here is fatal on purpose - the service must not appear healthy without its store.
 app.Services.GetRequiredService<DatabaseInitializer>().Initialize();
 app.Services.GetRequiredService<UpdateHistoryStore>().SaveSettingsSnapshot(updateSettings, DateTimeOffset.UtcNow);
+// Import the outcome of a detached installation before hosted self-update impulses or requests can be accepted.
+// The marker lives outside the SQLite file and therefore survives a rollback-induced database restore.
+app.Services.GetRequiredService<UpdateInstallationReconciler>().ReconcilePendingAsync().GetAwaiter().GetResult();
 
 app.MapGet("/health", (DatabaseInitializer database, IWebHostEnvironment environment) =>
 {

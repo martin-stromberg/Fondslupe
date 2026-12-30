@@ -101,7 +101,14 @@ public sealed class RollbackAwareUpdateScriptGenerator : IAutoUpdateScriptGenera
             .Replace("__IIS_HOSTING_MODEL__", EscapeScriptLiteral(target.IisHostingModel?.ToString() ?? string.Empty, windows), StringComparison.Ordinal)
             .Replace("__DATABASE_BACKUP_PATH__", EscapeScriptLiteral(databaseRollback.BackupPath, windows), StringComparison.Ordinal)
             .Replace("__DATABASE_PATH__", EscapeScriptLiteral(databaseRollback.DatabasePath, windows), StringComparison.Ordinal)
-            .Replace("__DATABASE_BACKUP_SHA256__", EscapeScriptLiteral(databaseRollback.Sha256, windows), StringComparison.Ordinal);
+            .Replace("__DATABASE_BACKUP_SHA256__", EscapeScriptLiteral(databaseRollback.Sha256, windows), StringComparison.Ordinal)
+            .Replace("__RESULT_MARKER_PATH__", EscapeScriptLiteral(UpdateInstallationAudit.GetResultMarkerPath(_packageStore.RootDirectory), windows), StringComparison.Ordinal)
+            .Replace("__INSTALLATION_ATTEMPT_ID__", EscapeScriptLiteral(databaseRollback.InstallationAttemptId, windows), StringComparison.Ordinal)
+            .Replace("__UPDATE_TRIGGER__", EscapeScriptLiteral(databaseRollback.Trigger, windows), StringComparison.Ordinal)
+            .Replace("__DATABASE_BACKUP_MANIFEST_PATH__", EscapeScriptLiteral(databaseRollback.BackupManifestPath, windows), StringComparison.Ordinal)
+            .Replace("__DATABASE_BACKUP_SIZE_BYTES__", databaseRollback.BackupSizeBytes.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("__DATABASE_BACKUP_APPLIED_MIGRATIONS__", databaseRollback.BackupAppliedMigrations.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("__DATABASE_BACKUP_CREATED_AT_UTC__", EscapeScriptLiteral(databaseRollback.BackupCreatedAtUtc, windows), StringComparison.Ordinal);
 
     private string ResolveApplicationRoot(AutoUpdateInstallationTarget target)
     {
@@ -155,7 +162,60 @@ public sealed class RollbackAwareUpdateScriptGenerator : IAutoUpdateScriptGenera
                 throw new InvalidOperationException("The mandatory pre-update database backup descriptor does not contain a valid SHA-256 hash.");
             }
 
-            return new DatabaseRollbackInfo(backupPath, databasePath, sha256.ToLowerInvariant());
+            var normalizedSha256 = sha256.ToLowerInvariant();
+            var installationAttemptId = "legacy-" + normalizedSha256[..32];
+            var trigger = UpdateTriggerKind.Manual.ToString();
+            var backupManifestPath = backupPath + ".manifest.json";
+            var backupSizeBytes = new FileInfo(backupPath).Length;
+            long backupAppliedMigrations = 0;
+            var backupCreatedAtUtc = File.GetCreationTimeUtc(backupPath).ToString("O");
+            if (document.RootElement.TryGetProperty("audit", out var audit)
+                && audit.ValueKind == JsonValueKind.Object)
+            {
+                if (audit.TryGetProperty("installationAttemptId", out var attemptProperty)
+                    && !string.IsNullOrWhiteSpace(attemptProperty.GetString()))
+                {
+                    installationAttemptId = attemptProperty.GetString()!;
+                }
+
+                if (audit.TryGetProperty("trigger", out var triggerProperty)
+                    && Enum.TryParse<UpdateTriggerKind>(triggerProperty.GetString(), out var parsedTrigger))
+                {
+                    trigger = parsedTrigger.ToString();
+                }
+
+                if (audit.TryGetProperty("backup", out var auditBackup)
+                    && auditBackup.ValueKind == JsonValueKind.Object)
+                {
+                    backupManifestPath = auditBackup.TryGetProperty("manifestPath", out var manifestProperty)
+                        && !string.IsNullOrWhiteSpace(manifestProperty.GetString())
+                        ? manifestProperty.GetString()!
+                        : backupManifestPath;
+                    backupSizeBytes = auditBackup.TryGetProperty("sizeBytes", out var sizeProperty)
+                        && sizeProperty.TryGetInt64(out var parsedSize)
+                        ? parsedSize
+                        : backupSizeBytes;
+                    backupAppliedMigrations = auditBackup.TryGetProperty("appliedMigrations", out var migrationsProperty)
+                        && migrationsProperty.TryGetInt64(out var parsedMigrations)
+                        ? parsedMigrations
+                        : backupAppliedMigrations;
+                    backupCreatedAtUtc = auditBackup.TryGetProperty("createdAtUtc", out var createdProperty)
+                        && !string.IsNullOrWhiteSpace(createdProperty.GetString())
+                        ? createdProperty.GetString()!
+                        : backupCreatedAtUtc;
+                }
+            }
+
+            return new DatabaseRollbackInfo(
+                backupPath,
+                databasePath,
+                normalizedSha256,
+                installationAttemptId,
+                trigger,
+                backupManifestPath,
+                backupSizeBytes,
+                backupAppliedMigrations,
+                backupCreatedAtUtc);
         }
         catch (JsonException ex)
         {
@@ -163,7 +223,16 @@ public sealed class RollbackAwareUpdateScriptGenerator : IAutoUpdateScriptGenera
         }
     }
 
-    private sealed record DatabaseRollbackInfo(string BackupPath, string DatabasePath, string Sha256);
+    private sealed record DatabaseRollbackInfo(
+        string BackupPath,
+        string DatabasePath,
+        string Sha256,
+        string InstallationAttemptId,
+        string Trigger,
+        string BackupManifestPath,
+        long BackupSizeBytes,
+        long BackupAppliedMigrations,
+        string BackupCreatedAtUtc);
 
     private static string LoadTemplate(string fileName)
     {

@@ -119,7 +119,8 @@ sind im Code oder in diesem Repository fest einprogrammiert.
 | `Fondslupe:Update:CheckIntervalMinutes` | Intervall für den Intervallbetrieb (1–1440) | `360` |
 | `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
 | `Fondslupe:Update:HealthUrl` | absolute URL, die das Self-Update nach dem Neustart prüft; bei IIS auf die reale Site-/Loopback-Bindung einstellen | `http://127.0.0.1:<Fondslupe:Port oder 5080>/health` |
-| `Fondslupe:Update:HealthProbeAttempts` | Anzahl der Gesundheitsprüfungen nach dem Neustart (1–30, je etwa zwei Sekunden Abstand) | `30` |
+| `Fondslupe:Update:HealthProbeAttempts` | Anzahl der Gesundheitsprüfungen nach dem Neustart (1–30; zwei Sekunden Wartezeit plus bis zu fünf Sekunden Zeitüberschreitung je Versuch) | `30` |
+| `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter; bewusst oberhalb des begrenzten Health-/Backend-Wartefensters mit Reserve für den rollbacksicheren Austausch | `600` |
 
 Die Release-Quelle ist bewusst nicht frei umschaltbar: Sie ist auf die GitHub-Releases des
 kanonischen Fondslupe-Repositorys festgelegt; abweichende Owner-/Repository-Werte werden
@@ -159,19 +160,32 @@ Update erzeugte Backup in die operative Datenbank zurück.
 Die Anwendung kapselt `msTools.Updater` hinter einer eigenen kopflosen Orchestrierungsgrenze.
 Release-Prüfung, Download/Integritätsprüfung und Anwendung sind getrennte, maschinell
 lesbare Operationen. Manuelle und automatische Auslöser laufen über dieselbe serialisierte
-Sperre; der automatische Gesamtlauf hält dieselbe anwendungsseitige Sperre durchgehend von
-der Release-Prüfung bis zur Anwendung, auch über den Schrittgrenzen. Eine parallele zweite
-Anforderung wird mit `UPDATE_LOCK_ACTIVE` abgelehnt statt doppelt zu installieren. Frische Locks werden nicht implizit entfernt. Ein nachweislich
-veralteter Lock kann nur über dieselbe Orchestrierungsgrenze kontrolliert und auditiert
-zurückgesetzt werden; das Ergebnis ist ebenfalls maschinell lesbar.
+prozessinterne Sperre; der automatische Gesamtlauf hält sie durchgehend von der Release-Prüfung
+bis zur Anwendung, auch über den Schrittgrenzen. Zusätzlich hält dieselbe Grenze mit
+`fondslupe-update-operation.lock` eine betriebssystemgestützte Dateisperre im Update-Arbeitsbereich.
+Dadurch können auch zwei getrennte Fondslupe-Prozesse nicht gleichzeitig in eine
+Check-/Download-/Apply-Kette eintreten. Die reine Existenz dieser Datei ist nach einem
+Prozessabbruch kein hängender Lock: Der eigentliche Mutex ist die OS-Dateisperre und endet
+mit dem besitzenden Prozess; der JSON-Inhalt dient nur der Diagnose.
 
-Der automatische Impuls führt dieselbe Kette aus: Release-Prüfung → Download/Hash-/Größen-/
-ZIP-Prüfung → Backup → Anwendung. Jeder Lauf wird mit Auslöseart `Automatic` im
-SQLite-Verlauf (`update_history`) auditiert; die wirksame nicht-geheime Konfiguration liegt
-in `update_settings`. Ein fehlgeschlagener Lauf wird nicht sofort wiederholt, sondern
-frühestens zum nächsten planmäßigen Impuls. In diesem Schritt wird absichtlich keine
-ungeschützte öffentliche HTTP-Update-Steuerung geöffnet; geschützte HTTP-/MCP-/UI-Zugänge
-verwenden später dieselbe Grenze.
+Vor jedem Einstieg prüft die Orchestrierung außerdem den plattenbasierten msTools-Installationszustand.
+Solange ein frischer oder noch nicht kontrolliert aufgelöster msTools-Lock existiert — insbesondere
+während des detachierten Dateiaustauschs, des Neustarts, der Health-/Versionsprobe und eines
+möglichen Rollbacks — lehnen `Check`, `Download`, `Apply` und der automatische Gesamtlauf mit
+`UPDATE_LOCK_ACTIVE` ab, auch in einem bereits neu gestarteten Anwendungsprozess. Frische Locks
+werden nicht implizit entfernt. Ein nachweislich veralteter msTools-Lock kann nur über dieselbe
+Orchestrierungsgrenze kontrolliert und auditiert zurückgesetzt werden; dieser Reset ist bewusst
+vom normalen Updatebetrieb getrennt und bricht keine aktive Installation.
+
+Der automatische Impuls führt nach denselben Regeln die Kette Release-Prüfung →
+Download/Hash-/Größen-/ZIP-Prüfung → Backup → Anwendung aus. Solange die Reconciliation eines
+vorherigen detachierten Laufs aussteht oder ein Installationslock aktiv ist, löst der gehostete
+Zeitplaner keinen neuen Orchestrierungslauf aus und erzeugt insbesondere keine wiederholte
+Fehler-/Ablehnungsflut. Jeder tatsächlich gestartete Lauf wird mit Auslöseart `Automatic` im
+SQLite-Verlauf (`update_history`) auditiert; die wirksame nicht-geheime Konfiguration liegt in
+`update_settings`. Ein fehlgeschlagener Lauf wird nicht sofort wiederholt, sondern frühestens
+zum nächsten planmäßigen Impuls. In diesem Schritt wird absichtlich keine ungeschützte öffentliche
+HTTP-Update-Steuerung geöffnet; geschützte HTTP-/MCP-/UI-Zugänge verwenden später dieselbe Grenze.
 
 ### Rollbackfähiger Selbst-Update-Installationspfad
 
@@ -211,10 +225,15 @@ Anwendungsstopp so:
    den Anwendungsort zurück, restauriert das vorherige SQLite-Backup über die operative
    Datenbankdatei (inklusive Entfernung verbliebener SQLite-WAL/SHM-Seitendateien),
    startet die alte Version wieder und schreibt den von msTools reconcilierten
-   `update.failed`-Marker. Lock und persistierter Paketdeskriptor werden im Skript
-   kontrolliert entfernt. Bei Erfolg bleibt die vollständige Anwendungsdatei-Sicherung im
-   Update-Arbeitsbereich zur Betreiberprüfung erhalten; Lock und Deskriptor werden ebenfalls
-   entfernt.
+   `update.failed`-Marker. In beiden Endfällen schreibt das Skript außerdem atomar den
+   maschinell lesbaren Ergebnis-Marker `update-installation-result.json` mit Schemaversion,
+   Installationsversuch-ID, Outcome, Zeitstempeln, Rollback-Flags und den geprüften
+   SQLite-Backup-Metadaten. Lock und persistierter Paketdeskriptor werden erst nach diesem
+   Marker kontrolliert entfernt. Kann das Skript den Marker nicht schreiben, ist das ein
+   bewusster fail-closed-Zustand: Lock und Deskriptor bleiben erhalten und die Anwendung
+   blockiert weitere Updateoperationen bis zur Betreiberdiagnose statt einen unbekannten
+   Ergebniszustand als frei zu behandeln. Bei Erfolg bleibt die vollständige
+   Anwendungsdatei-Sicherung im Update-Arbeitsbereich zur Betreiberprüfung erhalten.
 
 Ehrliche Grenzen: Ein harter Betriebssystem-/Stromabbruch oder ein erzwungener Kill genau
 während des wenige Sekunden dauernden Dateiaustauschs kann das Installationsskript selbst
@@ -226,6 +245,30 @@ Rechte zum Stoppen/Starten des jeweiligen Dienstes voraus; ohne diese Rechte sch
 Lauf vor oder kontrolliert während des Austauschs. Die Rückkehr deckt Anwendungsdateien
 und die SQLite-Betriebsdatenbank ab, nicht eigenständig angelegte betreiberfremde Dateien
 außerhalb dieser Bereiche.
+
+### Rollback-sichere Update-Auditierung
+
+Die Skripte erzeugen das eigentliche Installationsergebnis außerhalb des alten
+Anwendungsprozesses. Daher verlässt sich Fondslupe nicht auf einen verlustanfälligen
+Auditpfad im gerade gestoppten Prozess: Der `Apply`-Verlauf wird beim detachierten Start
+bewusst nicht als vorläufiger Eintrag geschrieben, der bei einem späteren Datenbank-Rollback
+wieder verschwinden könnte. Stattdessen schreibt das Installationsskript seinen Endzustand
+in `update-installation-result.json`. Die deterministischen Audit-IDs enthalten die beim
+Apply erzeugte Installationsversuch-ID und decken Datenbank-Backup, finales Apply-Ergebnis
+und gegebenenfalls Rollback ab.
+
+Beim nächsten Anwendungsstart — und zusätzlich vor jedem neuen Updateeinstieg — importiert
+`UpdateInstallationReconciler` einen vorhandenen, wohlgeformten Ergebnis-Marker idempotent
+in `update_history`. Existiert in einer wiederhergestellten Alt-Datenbank noch keine
+entsprechende Backup-/Apply-/Rollback-Audit-ID, wird genau dieser fehlende Eintrag ergänzt;
+bereits vorhandene Ereignisse werden nicht dupliziert. Erfolgreich verarbeitete Marker werden
+als `update-installation-result.<versuch-id>.reconciled.json` im Update-Arbeitsbereich
+aufbewahrt. Ein noch nicht verarbeiteter oder nicht lesbarer Ergebnis-Marker sowie
+ein aktiver msTools-/prozessübergreifender Operationszustand gelten als konservativer
+Blockiergrund für neue Updateoperationen, bis die Reconciliation erfolgreich ist beziehungsweise
+der Betreiber den Zustand kontrolliert bereinigt. Dadurch bleibt auch nach einem
+Datenbank-Rollback eine dauerhafte, nicht-duplizierte Auditspur von Backup, Ergebnis und
+Rollback erhalten.
 
 Die reale Pre-Release-zu-Stable-Aktualisierung auf der Testinstanz ist ausdrücklich ein
 externer Restnachweis späterer Schritte und wird hier nicht künstlich vorweggenommen.

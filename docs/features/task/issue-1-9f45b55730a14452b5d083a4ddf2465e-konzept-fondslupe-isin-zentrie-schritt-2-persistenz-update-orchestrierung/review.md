@@ -1,18 +1,30 @@
 # Plan-Review — Schritt 2
 
-## Korrekturstand nach negativer unabhängiger Abnahme
+## Korrekturstand nach zweiter negativer unabhängiger Abnahme
 
-Die negative Abnahme vom Zwischenstand wies zwei produktionsrelevante Abweichungen nach: Die automatische
-Update-Kette war nur pro Einzeloperation gesperrt, und der von msTools erzeugte Installationspfad besaß keinen
-vollständigen Rückkehrpfad. Beide Punkte sind korrigiert. Die automatische Kette läuft jetzt als
-`RunAutomaticAsync` unter einer durchgehenden anwendungsseitigen Sperre; ein deterministischer Regressionstest
-weist die `UPDATE_LOCK_ACTIVE`-Ablehnung eines manuellen Downloads exakt in der früheren Schrittlücke nach.
-Für die Installation ersetzt Fondslupe ausschließlich die von msTools öffentlich angebotene
-`IAutoUpdateScriptGenerator`-Naht durch eine eigene rollbackfähige Skripterzeugung. Die Analyse der fixierten
-msTools-Version 0.11.0-rc.8 bestätigte: Es gibt keine ausreichenden Hook-Optionen für ein eigenes
-Skript-Template oder vollständiges Rollback, wohl aber eine echte DI-ersetzbare Generator-Schnittstelle.
-Release-Prüfung, Download-/Integritätsvalidierung, Paketablage, Lock-/Status-Reconciliation und detachiertes
-Prozess-/systemd-Startmodell verbleiben bei msTools; kein Bibliothekscode wurde kopiert oder gepatcht.
+Die erste Korrektur hatte die Check→Download-Schrittlücke geschlossen und einen echten Datei-/Datenbank-Rollbackpfad
+eingeführt. Die zweite unabhängige Abnahme (`acceptance-schritt-2.2.md`) wies zwei verbleibende produktive
+Abweichungen nach: Erstens endete diese Sperre bereits beim detachierten Installationsstart, sodass ein neu
+gestarteter Prozess während Health-Probe oder Rollback erneut Updateoperationen annehmen konnte. Zweitens
+restaurierte der Datenbank-Rollback auch die unmittelbar zuvor geschriebene Backup-/Apply-Auditierung weg,
+ohne den echten Skriptendzustand später in `update_history` nachzutragen.
+
+Beide Punkte sind jetzt korrigiert. Die Orchestrierung besitzt zusätzlich zur prozessinternen Serialisierung den
+OS-gestützten Mutex `fondslupe-update-operation.lock` im Update-Arbeitsbereich. Vor jedem Check/Download/Apply
+und vor jedem automatischen Impuls wird außerdem der plattenbasierte msTools-Installationszustand geprüft; ein
+frischer Lock deckt den kompletten detachierten Austausch-, Neustart-, Health- und Rollback-Zeitraum auch im
+neuen Anwendungsprozess ab und führt zu `UPDATE_LOCK_ACTIVE`. Der reine Lockdatei-Rest des eigenen
+Operationsmutex ist nach Prozessverlust bewusst keine hängende Sperre, weil der eigentliche Mutex die
+OS-Dateisperre ist. `AutoUpdate:HealthTimeoutSeconds` ist zudem auf 600 Sekunden festgelegt, damit der begrenzte Health-/Backend-Wartezeitraum und der rollbacksichere Austausch nicht vorzeitig als veralteter Lock missdeutet werden.
+
+Für die Auditierung schreiben die rollbackfähigen Installationsskripte den Endzustand atomar als
+`update-installation-result.json` außerhalb der SQLite-Datei, bevor Lock und Paketdeskriptor freigegeben werden.
+Der `Apply`-Endzustand wird beim bloßen detachierten Start nicht mehr als vermeintlich endgültiger Eintrag
+persistiert. `UpdateInstallationReconciler` importiert den Marker beim nächsten Start und vor jedem neuen
+Updateeinstieg idempotent mit deterministischen Backup-/Apply-/Rollback-Audit-IDs. Dadurch übersteht die
+vollständige Verlaufssicht auch die Wiederherstellung der älteren Datenbankdatei; fehlende Einträge werden genau
+einmal ergänzt, vorhandene nicht dupliziert. malformed oder nicht importierbare Marker bleiben fail-closed
+blockierend statt unbemerkt verworfen zu werden.
 
 
 ## unbewiesen
@@ -41,9 +53,10 @@ Keine offenen Planfragen.
 - [x] Anwendungseigene Update-Orchestrierungsgrenze — `src/Fondslupe.Web/Updating/IUpdateOrchestration.cs` und `UpdateOrchestrationService.cs`; keine öffentliche HTTP-Update-Steuerung.
 - [x] Maschinell lesbare Verträge und stabile Fehlercodes — `src/Fondslupe.Web/Updating/UpdateContracts.cs`; Codes wie `UPDATE_LOCK_ACTIVE`, `UPDATE_BACKUP_FAILED`, `UPDATE_ORCHESTRATION_EXCEPTION` sowie kontrollierte `UPSTREAM_*`-Übersetzungen.
 - [x] Persistenter Update-Verlauf und wirksame nicht-geheime Einstellungen — `src/Fondslupe.Web/Updating/UpdateHistoryStore.cs`.
-- [x] Serialisiertes Lock-Verhalten und kontrollierter Reset nachweislich veralteter Locks — `UpdateOrchestrationService.cs`, `src/Fondslupe.Web/Updating/UpdateWorkspace.cs`; Nachweise in `UpdateOrchestrationServiceTests` und `UpdateWorkspaceLockTests`.
+- [x] Serialisiertes prozessinternes und prozessübergreifendes Lock-Verhalten sowie kontrollierter Reset nachweislich veralteter Locks — `UpdateOrchestrationService.cs`, `src/Fondslupe.Web/Updating/CrossProcessUpdateOperationLock.cs`, `src/Fondslupe.Web/Updating/UpdateWorkspace.cs`; frische msTools-Installationslocks werden vor der Bibliotheksgrenze fail-closed berücksichtigt, Nachweise in `UpdateOrchestrationServiceTests`, `SelfUpdateScheduleTests` und `UpdateWorkspaceLockTests`.
 - [x] Durchgehend gesperrter automatischer Update-Gesamtlauf — `IUpdateOrchestration.RunAutomaticAsync`, `UpdateOrchestrationService.RunAutomaticAsync` und Aufruf durch `SelfUpdateCoordinator`; Regressionstest `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary`.
-- [x] Rollbackfähige Selbst-Update-Installation ohne Bibliotheksfork — `RollbackAwareUpdateScriptGenerator.cs` plus eingebettete Vorlagen `Updating/Scripts/Update-Fondslupe.ps1` und `update-fondslupe.sh`; vollständiges Move-aside-Anwendungsbackup mit Same-Volume-/Same-Filesystem-Vorprüfung und kollisionsfreiem eindeutigem Sicherungsziel, Übernahme operatorseitiger `web.config`/`appsettings.Production.json`, SHA-256-geprüftes SQLite-Backup, Neustart, Health-/Versionsprobe, Wiederherstellung von Anwendungsdateien und Datenbank, `update.failed`-Marker sowie Lock-/Deskriptor-Reinigung. Bei aktiviertem Self-Update erzwingt `UpdateConfiguration.ValidateSelfUpdatePaths` zusätzlich Daten-, Backup- und Update-Arbeitsverzeichnisse außerhalb des Anwendungsverzeichnisses, damit Move-aside nicht die eigenen Betriebsdaten oder das laufende Update-Skript mitverschiebt.
+- [x] Rollbackfähige Selbst-Update-Installation ohne Bibliotheksfork — `RollbackAwareUpdateScriptGenerator.cs` plus eingebettete Vorlagen `Updating/Scripts/Update-Fondslupe.ps1` und `update-fondslupe.sh`; vollständiges Move-aside-Anwendungsbackup mit Same-Volume-/Same-Filesystem-Vorprüfung und kollisionsfreiem eindeutigem Sicherungsziel, Übernahme operatorseitiger `web.config`/`appsettings.Production.json`, SHA-256-geprüftes SQLite-Backup, Neustart, Health-/Versionsprobe, Wiederherstellung von Anwendungsdateien und Datenbank, `update.failed`-Marker sowie atomarem rollback-sicherem `update-installation-result.json` vor Lock-/Deskriptor-Reinigung. Bei aktiviertem Self-Update erzwingt `UpdateConfiguration.ValidateSelfUpdatePaths` zusätzlich Daten-, Backup- und Update-Arbeitsverzeichnisse außerhalb des Anwendungsverzeichnisses, damit Move-aside nicht die eigenen Betriebsdaten oder das laufende Update-Skript mitverschiebt.
+- [x] Rollback-sichere Startup-/Betriebs-Reconciliation des Installationsendzustands — `src/Fondslupe.Web/Updating/UpdateInstallationAudit.cs`, `UpdateInstallationReconciler.cs`, `UpdateHistoryStore.RecordIfAuditEventAbsent` und Startup-Aufruf in `src/Fondslupe.Web/Program.cs`; deterministische Audit-IDs importieren Backup, finales Apply-Ergebnis und Rollback idempotent auch nach Wiederherstellung der Alt-Datenbank.
 - [x] Kanonische GitHub-Release-Quelle des Fondslupe-Repos — `Program.cs` verwendet `UseGithubSource(UpdateConfiguration.ExpectedRepositoryOwner, UpdateConfiguration.ExpectedRepositoryName)`; fremde Owner/Repositories werden in `UpdateConfiguration.Load` abgelehnt.
 - [x] Konfigurierbarer automatischer Self-Update-Impuls über denselben Orchestrierungskern — `SelfUpdateCoordinator.cs`, `SelfUpdateHostedService.cs`, `SelfUpdateScheduleEvaluator.cs`; msTools-eigene Hosted Services sind deaktiviert.
 - [x] Plattformbewusste abstrakte Neustartplanung — `src/Fondslupe.Web/Updating/RestartPlan.cs`; keine Hostnamen, lokalen Pfade oder Zugangsdaten.
@@ -57,8 +70,8 @@ Keine offenen Planfragen.
 | 2.1 | **erfüllt lokal** | `DatabasePersistenceStep2Tests.RepeatedInitialize_AfterProcessLikeRecreation_PreservesOperationalDataAndMigrationCount`; zusätzlich reale Anwendungsausführung mit zwei Starts: Migrationen 1/2 blieben einmalig, Sentinel und acht Update-Einstellungen blieben erhalten. |
 | 2.2 | **erfüllt lokal** | `DatabaseBackupServiceTests` (7 Tests); Dokumentation in `docs/installation/installation.md` und `docs/help/grundgeruest.md`. |
 | 2.3 | **erfüllt lokal** | `UpdateOrchestrationServiceTests.SeparatedOperations_CallLibraryBoundaryAndAuditTheirOwnStates`, `LibraryFailure_IsTranslatedToStableMachineReadableApplicationError`, `LibraryException_IsTranslatedInsteadOfEscaping`. |
-| 2.4 | **erfüllt lokal** | `LocalReleaseSourceContractTests` für Hash/Größe/ZIP/Downloadabbruch/Manifest; `ParallelManualAndAutomaticRequests_UseSingleLockAndRejectSecondWithoutDoubleInstall`; zusätzlich `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary` für die frühere Schrittlücke; `FreshLockReset_IsRejectedAndStaleLockReset_IsAuditedWithoutDoubleInstall`; `UpdateWorkspaceLockTests`. |
-| 2.5 | **erfüllt lokal** | `SettingsAndHistory_SurviveProcessLikeStoreRecreation` und `AbortedOperationBeforeInstallation_LeavesExplainedHistoryRatherThanHalfInstalledState`. |
+| 2.4 | **erfüllt lokal** | `LocalReleaseSourceContractTests` für Hash/Größe/ZIP/Downloadabbruch/Manifest; `ParallelManualAndAutomaticRequests_UseSingleLockAndRejectSecondWithoutDoubleInstall`; zusätzlich `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary` für die frühere Schrittlücke; `FreshDiskInstallationLock_RejectsCheckDownloadAndApplyBeforeLibraryBoundary` und `HeldApplicationCrossProcessOperationLock_RejectsOperationsAcrossProcessBoundary` für den detachierten bzw. prozessübergreifenden Zeitraum; `FreshLockReset_IsRejectedAndStaleLockReset_IsAuditedWithoutDoubleInstall`; `UpdateWorkspaceLockTests`. |
+| 2.5 | **erfüllt lokal** | `SettingsAndHistory_SurviveProcessLikeStoreRecreation`, `AbortedOperationBeforeInstallation_LeavesExplainedHistoryRatherThanHalfInstalledState`, `SuccessfulDetachedInstallationMarker_ReconcilesFinalApplyWithoutDuplicatingPreservedBackup` und `RollbackDetachedInstallationMarker_ReconcilesCompleteAuditExactlyOnceAfterDatabaseRestore`. |
 | 2.6 | **erfüllt im Schrittumfang; externer Rest offen** | Es wird kein realer Update-Erfolg behauptet. Lokale Nachweise nutzen Fakes/Fixtures; die externe Kette ist in `pending-verification.md` registriert. |
 | 2.7 | **erfüllt lokal** | Repo-lokale `.nupkg`, `NuGet.config` ohne Zugangsdaten, erfolgreicher Restore/Build/Test sowie grüner PR-Security-/Build-Lauf für den ersten Implementierungsstand; Endstand lokal erneut gebaut und getestet. |
 | 2.8 | **erfüllt lokal; realer Host extern** | `RestartPlannerTests` prüfen IIS-, systemd- und Unknown-Pläne ohne maschinenlokale Werte. Echte Host-Neustarts bleiben extern. |
@@ -66,8 +79,8 @@ Keine offenen Planfragen.
 | 2.10 | **erfüllt lokal** | `UpdateConfigurationTests.ForeignReleaseSource_IsRejected`; reale Anwendungsausführung mit `foreign-owner` endete kontrolliert mit der kanonischen-Quelle-Fehlermeldung vor Workspace-Erzeugung. |
 | 2.11 | **erfüllt lokal** | `LocalReleaseSourceContractTests` verwendet die produktive `update.json`-Vertragsform und injiziert Manifest-, Pflichtfeld-, Hash-, Größen-, ZIP- und Abbruchmutationen. |
 | 2.12 | **erfüllt lokal** | `UpdateConfigurationTests` und `SelfUpdateScheduleTests` für Aktivierung, UTC-Zeitplan, Intervall und Kanal `prerelease`/`stable`. |
-| 2.13 | **erfüllt lokal** | `ConfiguredDailyImpulse_ReachesSameOrchestrationCoreExactlyOncePerDay`, `ParallelManualAndAutomaticRequests_UseSingleLockAndRejectSecondWithoutDoubleInstall` und insbesondere `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary`: Der automatische Gesamtlauf bleibt über Check-, Download- und Apply-Grenzen unter derselben anwendungsseitigen Sperre; manuelle Operationen in der Lücke werden mit `UPDATE_LOCK_ACTIVE` auditiert abgelehnt. |
-| 2.14 | **erfüllt lokal; reale Host-Endwirkung extern offen** | `AutomaticRun_DownloadFailure_IsStableAuditedAndDoesNotInstall`, `AutomaticRun_InstallationFailure_IsStableAuditedAfterMandatoryBackup` und die beiden neuen `SelfUpdateScheduleTests` für Download-/Installationsfehler beweisen stabile Fehlerzustände ohne Sofort-Retry. `RollbackAwareUpdateScriptGeneratorTests` beweisen Generator, Fail-closed-Zielprüfung, IIS-Physical-Path-Auswahl, sichere Pfadbinding-Validierung und unter Linux/CI das Verhalten nach einem Health-Fehlschlag: altes vollständiges Anwendungsverzeichnis und SHA-256-geprüftes SQLite-Backup werden zurückgeschrieben, die alte Version erneut gestartet, `update.failed` geschrieben und Lock/Deskriptor bereinigt. Echte IIS-/systemd-Neustarts und reale Updatezyklen bleiben registrierte externe Restnachweise. |
+| 2.13 | **erfüllt lokal** | `ConfiguredDailyImpulse_ReachesSameOrchestrationCoreExactlyOncePerDay`, `ParallelManualAndAutomaticRequests_UseSingleLockAndRejectSecondWithoutDoubleInstall`, `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary`, `FreshDiskInstallationLock_RejectsCheckDownloadAndApplyBeforeLibraryBoundary`, `HeldApplicationCrossProcessOperationLock_RejectsOperationsAcrossProcessBoundary` und `FreshCrossProcessInstallationLock_SuppressesAutomaticImpulseWithoutRetryAuditLoop`: Der automatische Gesamtlauf bleibt prozessintern durchgehend gesperrt; die noch unentschiedene detachierte Installation wird zusätzlich über den frischen msTools-Lock und den OS-gestützten Operationsmutex prozessübergreifend abgedeckt. |
+| 2.14 | **erfüllt lokal; reale Host-Endwirkung extern offen** | `AutomaticRun_DownloadFailure_IsStableAuditedAndDoesNotInstall`, `AutomaticRun_InstallationFailure_IsStableAuditedAfterMandatoryBackup` und die `SelfUpdateScheduleTests` für Download-/Installationsfehler beweisen stabile Fehlerzustände ohne Sofort-Retry. `RollbackAwareUpdateScriptGeneratorTests` beweisen Generator, Fail-closed-Zielprüfung, IIS-Physical-Path-Auswahl, sichere Pfadbinding-Validierung und unter Linux/CI das Verhalten nach einem Health-Fehlschlag: altes vollständiges Anwendungsverzeichnis und SHA-256-geprüftes SQLite-Backup werden zurückgeschrieben, die alte Version erneut gestartet, `update.failed` und das rollback-sichere Ergebnis-Marker-Artefakt geschrieben und Lock/Deskriptor erst danach bereinigt. `RollbackDetachedInstallationMarker_ReconcilesCompleteAuditExactlyOnceAfterDatabaseRestore` beweist die vollständige nicht-duplizierte Auditierung nach Datenbank-Rollback. Echte IIS-/systemd-Neustarts und reale Updatezyklen bleiben registrierte externe Restnachweise. |
 
 ## Offene Aufgaben
 

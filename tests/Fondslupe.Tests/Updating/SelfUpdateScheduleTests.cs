@@ -1,4 +1,5 @@
 using Fondslupe.Web.Updating;
+using msTools.Updater;
 
 namespace Fondslupe.Tests.Updating;
 
@@ -7,14 +8,14 @@ public sealed class SelfUpdateScheduleTests : TempDirectoryTest
     private static UpdateSettingsSnapshot Settings(bool enabled, string scheduledTime = "02:30", int interval = 360)
         => new(enabled, interval, scheduledTime, "prerelease", true, "martin-stromberg", "Fondslupe", "update-work");
 
-    private (SelfUpdateCoordinator Coordinator, RecordingOrchestration Orchestration, UpdateHistoryStore Store) CreateCoordinator(UpdateSettingsSnapshot settings, bool fail = false, UpdateOperationKind? failureOperation = null)
+    private (SelfUpdateCoordinator Coordinator, RecordingOrchestration Orchestration, UpdateHistoryStore Store) CreateCoordinator(UpdateSettingsSnapshot settings, bool fail = false, UpdateOperationKind? failureOperation = null, UpdateInstallationReconciler? installationReconciler = null)
     {
         var dataDirectory = Path.Combine(TempRoot, "schedule-" + Guid.NewGuid().ToString("N"), "data");
         var database = TestDatabase.CreateInitializer(dataDirectory);
         database.Initialize();
         var store = new UpdateHistoryStore(database);
         var orchestration = new RecordingOrchestration(store, fail, failureOperation);
-        return (new SelfUpdateCoordinator(orchestration, store, settings), orchestration, store);
+        return (new SelfUpdateCoordinator(orchestration, store, settings, installationReconciler), orchestration, store);
     }
 
     [Fact]
@@ -26,6 +27,34 @@ public sealed class SelfUpdateScheduleTests : TempDirectoryTest
 
         Assert.False(due);
         Assert.Equal(0, orchestration.CheckCalls);
+    }
+
+    [Fact]
+    public async Task FreshCrossProcessInstallationLock_SuppressesAutomaticImpulseWithoutRetryAuditLoop()
+    {
+        var settings = Settings(enabled: true);
+        var (_, orchestration, store) = CreateCoordinator(settings);
+        var workspace = Path.Combine(TempRoot, "blocked-schedule-workspace");
+        var packageStore = new FileSystemAutoUpdatePackageStore(
+            new FixtureEnvironment(TempRoot),
+            new AutoUpdateOptions { DownloadPath = workspace },
+            TimeProvider.System);
+        await packageStore.EnsureAsync(CancellationToken.None);
+        Assert.True(await packageStore.TryCreateLockAsync(CancellationToken.None));
+        var coordinator = new SelfUpdateCoordinator(
+            orchestration,
+            store,
+            settings,
+            new UpdateInstallationReconciler(packageStore, store));
+        var dueTime = new DateTimeOffset(2026, 1, 5, 2, 30, 0, TimeSpan.Zero);
+
+        Assert.False(await coordinator.EvaluateAndRunAsync(dueTime));
+        Assert.False(await coordinator.EvaluateAndRunAsync(dueTime.AddMinutes(30)));
+
+        Assert.Equal(0, orchestration.CheckCalls);
+        Assert.Equal(0, orchestration.DownloadCalls);
+        Assert.Equal(0, orchestration.ApplyCalls);
+        Assert.Empty(store.GetHistory());
     }
 
     [Fact]
@@ -121,6 +150,11 @@ public sealed class SelfUpdateScheduleTests : TempDirectoryTest
         var before = new DateTimeOffset(2026, 1, 5, 2, 29, 59, TimeSpan.Zero);
 
         Assert.False(SelfUpdateScheduleEvaluator.IsDue(before, null, Settings(enabled: true)));
+    }
+
+    private sealed class FixtureEnvironment(string applicationDirectory) : IAutoUpdateEnvironment
+    {
+        public string ApplicationDirectory { get; } = applicationDirectory;
     }
 
     private sealed class RecordingOrchestration : IUpdateOrchestration

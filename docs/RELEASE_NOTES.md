@@ -21,6 +21,14 @@ führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
   Locks und SQLite-Auditverlauf.
 - **Pflicht-Backup vor Update-Anwendung:** Schlägt das Backup fehl, startet das Update
   nicht (`UPDATE_BACKUP_FAILED`).
+- **Rollbackfähige Selbst-Update-Installation:** Das Installationsskript sichert das
+  vollständige bisherige Anwendungsverzeichnis per Move-aside, prüft Neustart und exakte
+  Zielversion über den Health-Endpunkt und stellt bei Fehlschlag Anwendungsdateien sowie
+  das integritätsgeprüfte SQLite-Backup wieder her. Ein prozessübergreifender
+  Operationsmutex und der frische msTools-Installationslock verhindern parallele
+  Updateoperationen im noch unentschiedenen Installationsfenster; der atomar geschriebene
+  Installationsergebnis-Marker wird rollback-sicher und nicht-dupliziert in den
+  SQLite-Verlauf reconciliert.
 - **Konfigurierbarer automatischer Self-Update-Impuls:** Aktivierung, UTC-Zeitplan/Intervall
   und Release-Kanal (`prerelease`/`stable`) sind installationslokal konfigurierbar. Der
   Impuls nutzt denselben Orchestrierungskern wie spätere manuelle Zugänge, auditiert die

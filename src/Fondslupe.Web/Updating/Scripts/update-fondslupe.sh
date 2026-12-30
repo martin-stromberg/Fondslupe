@@ -15,8 +15,57 @@ SERVICE_NAME='__SERVICE_NAME__'
 DATABASE_BACKUP_PATH='__DATABASE_BACKUP_PATH__'
 DATABASE_PATH='__DATABASE_PATH__'
 DATABASE_BACKUP_SHA256='__DATABASE_BACKUP_SHA256__'
+RESULT_MARKER_PATH='__RESULT_MARKER_PATH__'
+INSTALLATION_ATTEMPT_ID='__INSTALLATION_ATTEMPT_ID__'
+UPDATE_TRIGGER='__UPDATE_TRIGGER__'
+DATABASE_BACKUP_MANIFEST_PATH='__DATABASE_BACKUP_MANIFEST_PATH__'
+DATABASE_BACKUP_SIZE_BYTES='__DATABASE_BACKUP_SIZE_BYTES__'
+DATABASE_BACKUP_APPLIED_MIGRATIONS='__DATABASE_BACKUP_APPLIED_MIGRATIONS__'
+DATABASE_BACKUP_CREATED_AT_UTC='__DATABASE_BACKUP_CREATED_AT_UTC__'
 BACKUP_APP_DIR=''
 PREVIOUS_MOVED=0
+ROLLBACK_ATTEMPTED=0
+ROLLBACK_SUCCEEDED=0
+STARTED_AT_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+write_result_marker() {
+    outcome="$1"
+    failure_message="$2"
+    completed_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    python3 - "$RESULT_MARKER_PATH" "$INSTALLATION_ATTEMPT_ID" "$UPDATE_TRIGGER" "$outcome" "$EXPECTED_VERSION" \
+        "$STARTED_AT_UTC" "$completed_at_utc" "$ROLLBACK_ATTEMPTED" "$ROLLBACK_SUCCEEDED" "$failure_message" \
+        "$BACKUP_APP_DIR" "$DATABASE_BACKUP_PATH" "$DATABASE_BACKUP_MANIFEST_PATH" "$DATABASE_BACKUP_SHA256" \
+        "$DATABASE_BACKUP_SIZE_BYTES" "$DATABASE_BACKUP_APPLIED_MIGRATIONS" "$DATABASE_BACKUP_CREATED_AT_UTC" "$DATABASE_PATH" <<'PYRESULT'
+import json, os, sys
+payload = {
+    "schemaVersion": 1,
+    "attemptId": sys.argv[2],
+    "trigger": sys.argv[3],
+    "outcome": sys.argv[4],
+    "expectedVersion": sys.argv[5],
+    "startedAtUtc": sys.argv[6],
+    "completedAtUtc": sys.argv[7],
+    "rollbackAttempted": sys.argv[8] == "1",
+    "rollbackSucceeded": sys.argv[9] == "1",
+    "failureMessage": sys.argv[10] or None,
+    "applicationBackupDirectory": sys.argv[11] or None,
+    "databaseBackup": {
+        "path": sys.argv[12],
+        "manifestPath": sys.argv[13],
+        "sha256": sys.argv[14],
+        "sizeBytes": int(sys.argv[15]),
+        "appliedMigrations": int(sys.argv[16]),
+        "createdAtUtc": sys.argv[17],
+    },
+    "databasePath": sys.argv[18],
+}
+temporary_path = sys.argv[1] + ".tmp"
+with open(temporary_path, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle, separators=(",", ":"))
+    handle.write("\n")
+os.replace(temporary_path, sys.argv[1])
+PYRESULT
+}
 
 log() {
     printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" | tee -a "$LOG_PATH" >/dev/null
@@ -24,12 +73,20 @@ log() {
 
 complete_failure() {
     log "ERROR: $1"
+    marker_written=0
+    if write_result_marker "Failed" "$1"; then
+        marker_written=1
+    else
+        log 'ERROR: the rollback-safe installation-result marker could not be written; the updater lock is deliberately retained.'
+    fi
     if command -v python3 >/dev/null 2>&1; then
         printf '%s' "$1" | python3 -c 'import json,sys,datetime; print(json.dumps({"message": sys.stdin.read(), "failedAtUtc": datetime.datetime.utcnow().isoformat(), "rollback": "previous application directory restore was attempted when the exchange had started"}))' > "$FAILED_MARKER_PATH" 2>/dev/null || printf '%s\n' "$1" > "$FAILED_MARKER_PATH"
     else
         printf '%s\n' "$1" > "$FAILED_MARKER_PATH"
     fi
-    rm -f "$LOCK_PATH" "$DESCRIPTOR_PATH"
+    if [ "$marker_written" -eq 1 ]; then
+        rm -f "$LOCK_PATH" "$DESCRIPTOR_PATH"
+    fi
     exit 1
 }
 
@@ -53,11 +110,18 @@ start_application() {
 
 restore_previous() {
     log 'Restoring the complete previous application directory backup.'
-    stop_application || log 'WARNING: rollback stop phase failed.'
+    rollback_ok=1
+    stop_application || {
+        log 'WARNING: rollback stop phase failed.'
+        rollback_ok=0
+    }
     if [ -n "$BACKUP_APP_DIR" ] && [ -d "$BACKUP_APP_DIR" ]; then
         rm -rf "$APP_ROOT" || return 1
         mv "$BACKUP_APP_DIR" "$APP_ROOT" || return 1
         PREVIOUS_MOVED=0
+    else
+        log 'ERROR: the complete previous application directory backup is missing during rollback.'
+        rollback_ok=0
     fi
     if [ -f "$DATABASE_BACKUP_PATH" ]; then
         log "Restoring the pre-update database backup over '$DATABASE_PATH'."
@@ -66,14 +130,25 @@ restore_previous() {
         rm -f "$rollback_temp"
         cp "$DATABASE_BACKUP_PATH" "$rollback_temp" || return 1
         mv "$rollback_temp" "$DATABASE_PATH" || return 1
+    else
+        log 'ERROR: the pre-update database backup is missing during rollback.'
+        rollback_ok=0
     fi
-    start_application || log 'ERROR: rollback restart failed.'
-    return 0
+    start_application || {
+        log 'ERROR: rollback restart failed.'
+        rollback_ok=0
+    }
+    [ "$rollback_ok" -eq 1 ]
 }
 
 fail_with_restart() {
     if [ "$PREVIOUS_MOVED" -eq 1 ]; then
-        restore_previous || log 'ERROR: rollback itself failed.'
+        ROLLBACK_ATTEMPTED=1
+        if restore_previous; then
+            ROLLBACK_SUCCEEDED=1
+        else
+            log 'ERROR: rollback itself failed.'
+        fi
     else
         start_application || log 'WARNING: restart after pre-exchange failure failed.'
     fi
@@ -144,6 +219,10 @@ for _ in $(seq 1 __HEALTH_PROBE_ATTEMPTS__); do
 done
 [ "$healthy" -eq 1 ] || fail_with_restart "The new version did not answer '$HEALTH_URL' with status ok and version $EXPECTED_VERSION."
 
+if ! write_result_marker "Success" ""; then
+    log 'ERROR: the rollback-safe installation-result marker could not be written; the updater lock is deliberately retained.'
+    exit 1
+fi
 rm -f "$LOCK_PATH" "$DESCRIPTOR_PATH"
 log "Fondslupe $EXPECTED_VERSION installed successfully; previous complete application backup retained at '$BACKUP_APP_DIR'."
 exit 0

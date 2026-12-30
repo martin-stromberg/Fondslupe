@@ -15,6 +15,13 @@ $serviceName = '__SERVICE_NAME__'
 $databaseBackupPath = '__DATABASE_BACKUP_PATH__'
 $databasePath = '__DATABASE_PATH__'
 $databaseBackupSha256 = '__DATABASE_BACKUP_SHA256__'
+$resultMarkerPath = '__RESULT_MARKER_PATH__'
+$installationAttemptId = '__INSTALLATION_ATTEMPT_ID__'
+$updateTrigger = '__UPDATE_TRIGGER__'
+$databaseBackupManifestPath = '__DATABASE_BACKUP_MANIFEST_PATH__'
+$databaseBackupSizeBytes = [long]'__DATABASE_BACKUP_SIZE_BYTES__'
+$databaseBackupAppliedMigrations = [long]'__DATABASE_BACKUP_APPLIED_MIGRATIONS__'
+$databaseBackupCreatedAtUtc = '__DATABASE_BACKUP_CREATED_AT_UTC__'
 $executablePath = '__EXECUTABLE_PATH__'
 $backendPid = [int]'__BACKEND_PID__'
 $backendPath = '__BACKEND_PATH__'
@@ -24,6 +31,11 @@ $useExecutable = (-not $useIis) -and [string]::IsNullOrWhiteSpace($serviceName) 
 $healthProbeAttempts = [int]'__HEALTH_PROBE_ATTEMPTS__'
 $backupAppDir = $null
 $previousMoved = $false
+$rollbackAttempted = $false
+$rollbackSucceeded = $false
+$rollbackFailed = $false
+$lastStartedExecutablePid = $null
+$startedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
 
 function Write-UpdateLog {
     param([string]$Message)
@@ -32,15 +44,56 @@ function Write-UpdateLog {
     try { Add-Content -LiteralPath $logPath -Value $line -Encoding utf8 } catch { }
 }
 
+function Write-InstallationResultMarker {
+    param([string]$Outcome, [string]$FailureMessage)
+    try {
+        $payload = [ordered]@{
+            schemaVersion = 1
+            attemptId = $installationAttemptId
+            trigger = $updateTrigger
+            outcome = $Outcome
+            expectedVersion = $expectedVersion
+            startedAtUtc = $startedAtUtc
+            completedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+            rollbackAttempted = $rollbackAttempted
+            rollbackSucceeded = $rollbackSucceeded
+            failureMessage = $(if ([string]::IsNullOrWhiteSpace($FailureMessage)) { $null } else { $FailureMessage })
+            applicationBackupDirectory = $(if ($null -eq $backupAppDir) { $null } else { [string]$backupAppDir })
+            databaseBackup = [ordered]@{
+                path = $databaseBackupPath
+                manifestPath = $databaseBackupManifestPath
+                sha256 = $databaseBackupSha256
+                sizeBytes = $databaseBackupSizeBytes
+                appliedMigrations = $databaseBackupAppliedMigrations
+                createdAtUtc = $databaseBackupCreatedAtUtc
+            }
+            databasePath = $databasePath
+        }
+        $temporaryPath = $resultMarkerPath + '.tmp'
+        Set-Content -LiteralPath $temporaryPath -Value ($payload | ConvertTo-Json -Compress -Depth 8) -Encoding utf8
+        Move-Item -LiteralPath $temporaryPath -Destination $resultMarkerPath -Force -ErrorAction Stop
+        return $true
+    } catch {
+        Write-UpdateLog "ERROR: the rollback-safe installation-result marker could not be written: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Complete-UpdateFailure {
     param([string]$Message)
     Write-UpdateLog "ERROR: $Message"
+    $markerWritten = Write-InstallationResultMarker -Outcome 'Failed' -FailureMessage $Message
     try {
         $payload = @{ message = $Message; failedAtUtc = (Get-Date).ToUniversalTime().ToString('o'); rollback = 'previous application directory restore was attempted when the exchange had started' } | ConvertTo-Json -Compress
         Set-Content -LiteralPath $failedMarkerPath -Value $payload -Encoding utf8
     } catch { }
-    Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $descriptorPath -Force -ErrorAction SilentlyContinue
+    if ($markerWritten) {
+        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $descriptorPath -Force -ErrorAction SilentlyContinue
+    }
+    else {
+        Write-UpdateLog 'ERROR: the updater lock is deliberately retained because the installation-result marker is missing.'
+    }
     exit 1
 }
 
@@ -125,7 +178,8 @@ function Start-ApplicationAfterExchange {
         })
         if ($alreadyRunning.Count -eq 0) {
             Write-UpdateLog "Starting executable '$executablePath' after application file exchange."
-            Start-Process -FilePath $executablePath -WorkingDirectory $appRoot -ErrorAction Stop
+            $startedBackend = Start-Process -FilePath $executablePath -WorkingDirectory $appRoot -PassThru -ErrorAction Stop
+            $script:lastStartedExecutablePid = $startedBackend.Id
         }
         else {
             Write-UpdateLog "Executable '$executablePath' is already running; no duplicate process is started."
@@ -135,13 +189,34 @@ function Start-ApplicationAfterExchange {
 
 function Restore-PreviousInstallation {
     Write-UpdateLog 'Restoring the complete previous application directory backup.'
-    try { Stop-ApplicationForExchange } catch { Write-UpdateLog "WARNING: rollback stop phase failed: $($_.Exception.Message)" }
+    if ($useExecutable -and $null -ne $script:lastStartedExecutablePid) {
+        $startedBackend = Get-Process -Id $script:lastStartedExecutablePid -ErrorAction SilentlyContinue
+        if ($null -ne $startedBackend) {
+            if ($startedBackend.Path -ne $executablePath) {
+                $script:rollbackFailed = $true
+                Write-UpdateLog "ERROR: rollback executable process $($script:lastStartedExecutablePid) path '$($startedBackend.Path)' does not match expected '$executablePath'."
+            }
+            else {
+                Write-UpdateLog "Stopping rollback executable backend $($script:lastStartedExecutablePid)."
+                try { Stop-Process -Id $script:lastStartedExecutablePid -Force -ErrorAction Stop } catch { $script:rollbackFailed = $true; Write-UpdateLog "ERROR: rollback executable backend could not be stopped: $($_.Exception.Message)" }
+                if (-not (Wait-UpdateProcessExit -ProcessId $script:lastStartedExecutablePid)) {
+                    $script:rollbackFailed = $true
+                    Write-UpdateLog "ERROR: rollback executable backend $($script:lastStartedExecutablePid) did not exit before the file restore."
+                }
+            }
+        }
+    }
+    try { Stop-ApplicationForExchange } catch { $script:rollbackFailed = $true; Write-UpdateLog "WARNING: rollback stop phase failed: $($_.Exception.Message)" }
     if ($null -ne $backupAppDir -and (Test-Path -LiteralPath $backupAppDir)) {
         if (Test-Path -LiteralPath $appRoot) {
             Remove-Item -LiteralPath $appRoot -Recurse -Force -ErrorAction Stop
         }
         Move-Item -LiteralPath $backupAppDir -Destination $appRoot -ErrorAction Stop
         $script:previousMoved = $false
+    }
+    else {
+        $script:rollbackFailed = $true
+        Write-UpdateLog 'ERROR: the complete previous application directory backup is missing during rollback.'
     }
     if (Test-Path -LiteralPath $databaseBackupPath -PathType Leaf) {
         Write-UpdateLog "Restoring the pre-update database backup over '$databasePath'."
@@ -152,7 +227,11 @@ function Restore-PreviousInstallation {
         Copy-Item -LiteralPath $databaseBackupPath -Destination $rollbackTempPath -Force -ErrorAction Stop
         Move-Item -LiteralPath $rollbackTempPath -Destination $databasePath -Force -ErrorAction Stop
     }
-    try { Start-ApplicationAfterExchange } catch { Write-UpdateLog "ERROR: rollback restart failed: $($_.Exception.Message)" }
+    else {
+        $script:rollbackFailed = $true
+        Write-UpdateLog 'ERROR: the pre-update database backup is missing during rollback.'
+    }
+    try { Start-ApplicationAfterExchange } catch { $script:rollbackFailed = $true; Write-UpdateLog "ERROR: rollback restart failed: $($_.Exception.Message)" }
 }
 
 function Test-UpdateHealth {
@@ -217,6 +296,10 @@ try {
         throw "The new version did not answer '$healthUrl' with status ok and version $expectedVersion."
     }
 
+    if (-not (Write-InstallationResultMarker -Outcome 'Success' -FailureMessage '')) {
+        Write-UpdateLog 'ERROR: the updater lock is deliberately retained because the installation-result marker is missing.'
+        exit 1
+    }
     Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $descriptorPath -Force -ErrorAction SilentlyContinue
     Write-UpdateLog "Fondslupe $expectedVersion installed successfully; previous complete application backup retained at '$backupAppDir'."
@@ -225,7 +308,16 @@ try {
 catch {
     $failure = $_.Exception.Message
     if ($previousMoved) {
-        try { Restore-PreviousInstallation } catch { Write-UpdateLog "ERROR: rollback itself failed: $($_.Exception.Message)" }
+        $rollbackAttempted = $true
+        $rollbackFailed = $false
+        try {
+            Restore-PreviousInstallation
+            $rollbackSucceeded = -not $rollbackFailed
+        }
+        catch {
+            $rollbackSucceeded = $false
+            Write-UpdateLog "ERROR: rollback itself failed: $($_.Exception.Message)"
+        }
     }
     else {
         try { Start-ApplicationAfterExchange } catch { Write-UpdateLog "WARNING: restart after pre-exchange failure failed: $($_.Exception.Message)" }

@@ -71,6 +71,44 @@ public sealed class UpdateHistoryStore
     {
         using var connection = _database.OpenConnection();
         connection.Open();
+        Insert(connection, result);
+    }
+
+    /// <summary>
+    /// Appends an audit event only when its deterministic cross-process event identifier is not already present.
+    /// Existence check and insert are one atomic SQLite INSERT ... SELECT statement, so concurrent startup
+    /// reconciliation in two application processes cannot pass the same check before either insert commits.
+    /// </summary>
+    public bool RecordIfAuditEventAbsent(UpdateOperationResult result, string auditEventId)
+    {
+        using var connection = _database.OpenConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO update_history (
+                occurred_utc, trigger_kind, operation, outcome, state, library_result_code,
+                application_error_code, message, available_version, details_json)
+            SELECT $utc, $trigger, $operation, $outcome, $state, $code, $error, $message, $version, $details
+            WHERE NOT EXISTS (
+                SELECT 1 FROM update_history WHERE instr(details_json, $needle) > 0
+            );
+            """;
+        command.Parameters.AddWithValue("$utc", result.OccurredAtUtc.ToString("O"));
+        command.Parameters.AddWithValue("$trigger", result.Trigger.ToString());
+        command.Parameters.AddWithValue("$operation", result.Operation.ToString());
+        command.Parameters.AddWithValue("$outcome", result.Outcome);
+        command.Parameters.AddWithValue("$state", result.State);
+        command.Parameters.AddWithValue("$code", result.LibraryResultCode);
+        command.Parameters.AddWithValue("$error", (object?)result.ApplicationErrorCode ?? DBNull.Value);
+        command.Parameters.AddWithValue("$message", result.Message);
+        command.Parameters.AddWithValue("$version", (object?)result.AvailableVersion ?? DBNull.Value);
+        command.Parameters.AddWithValue("$details", (object?)result.DetailsJson ?? DBNull.Value);
+        command.Parameters.AddWithValue("$needle", "\"auditEventId\":\"" + auditEventId + "\"");
+        return command.ExecuteNonQuery() == 1;
+    }
+
+    private static void Insert(SqliteConnection connection, UpdateOperationResult result)
+    {
         using var command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO update_history (

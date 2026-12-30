@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Fondslupe.Web.Infrastructure;
 using Fondslupe.Web.Updating;
 using msTools.Updater;
@@ -42,8 +44,12 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         Assert.Equal("UpdateAvailable", check.State);
         Assert.Equal("ReadyToInstall", download.State);
         Assert.Equal("Installing", apply.State);
-        Assert.Equal(4, service.GetHistory().Count);
+        // Check, Download and the mandatory Backup are immediate database audit events. The Apply row is
+        // deliberately deferred while msTools reports only InstallationStarted: the detached installer result
+        // marker is the authoritative final Apply outcome and is reconciled after the process restart.
+        Assert.Equal(3, service.GetHistory().Count);
         Assert.Equal(1, service.GetHistory().Count(h => h.Operation == UpdateOperationKind.Backup));
+        Assert.DoesNotContain(service.GetHistory(), h => h.Operation == UpdateOperationKind.Apply);
         Assert.All(service.GetHistory().Where(h => h.Operation == UpdateOperationKind.Backup), h => Assert.Contains("sha256", h.DetailsJson));
     }
 
@@ -114,6 +120,7 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         Assert.Equal(3, history.Count);
         Assert.Contains(history, h => h.Operation == UpdateOperationKind.Backup && h.Outcome == "Success");
         Assert.Contains(history, h => h.Trigger == UpdateTriggerKind.Automatic && h.ApplicationErrorCode == "UPDATE_LOCK_ACTIVE");
+        Assert.Contains(history, h => h.Operation == UpdateOperationKind.Apply && h.Outcome == "Success");
     }
 
     [Fact]
@@ -246,10 +253,10 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         Assert.Equal("true", persistedSettings["selfUpdateEnabled"]);
         Assert.Equal("stable", persistedSettings["channel"]);
         var history = recreatedStore.GetHistory();
-        Assert.Equal(2, history.Count);
-        Assert.Equal(UpdateOperationKind.Apply, history[0].Operation);
-        Assert.Equal(UpdateTriggerKind.Automatic, history[0].Trigger);
-        Assert.Equal(UpdateOperationKind.Backup, history[1].Operation);
+        var backupEntry = Assert.Single(history);
+        Assert.Equal(UpdateOperationKind.Backup, backupEntry.Operation);
+        Assert.Equal(UpdateTriggerKind.Automatic, backupEntry.Trigger);
+        Assert.Contains("installationAttemptId", backupEntry.DetailsJson);
     }
 
     [Fact]
@@ -306,20 +313,370 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         Assert.True(await packageStore.TryCreateLockAsync(CancellationToken.None));
         var (service, updater, _) = CreateService(name: "reset-lock", packageStore: packageStore);
 
+        var freshCheck = await service.CheckAsync(UpdateTriggerKind.Manual);
         var freshReset = await service.ResetLockAsync(UpdateTriggerKind.Manual);
 
+        Assert.Equal("UPDATE_LOCK_ACTIVE", freshCheck.ApplicationErrorCode);
+        Assert.Equal(0, updater.CheckCalls);
         Assert.Equal("UPDATE_LOCK_ACTIVE", freshReset.ApplicationErrorCode);
         Assert.True(File.Exists(packageStore.LockPath));
 
         time.Advance(TimeSpan.FromDays(30));
+        var staleCheck = await service.CheckAsync(UpdateTriggerKind.Manual);
         var staleReset = await service.ResetLockAsync(UpdateTriggerKind.Manual);
+        var checkAfterControlledReset = await service.CheckAsync(UpdateTriggerKind.Manual);
 
+        Assert.Equal("UPDATE_LOCK_ACTIVE", staleCheck.ApplicationErrorCode);
         Assert.Equal("Success", staleReset.Outcome);
         Assert.False(File.Exists(packageStore.LockPath));
+        Assert.Equal("UpdateAvailable", checkAfterControlledReset.State);
+        Assert.Equal(1, updater.CheckCalls);
         Assert.Equal(0, updater.InstallCalls);
         var history = service.GetHistory();
         Assert.Equal(2, history.Count(h => h.Operation == UpdateOperationKind.ResetLock));
         Assert.Contains(history, h => h.State == "LockReset" && h.DetailsJson != null && h.DetailsJson.Contains("lockCreatedAtUtc"));
+    }
+
+    [Fact]
+    public async Task FreshDiskInstallationLock_RejectsCheckDownloadAndApplyBeforeLibraryBoundary()
+    {
+        var workspace = Path.Combine(TempRoot, "fresh-disk-lock", "workspace");
+        var packageStore = CreatePackageStore(workspace);
+        await packageStore.EnsureAsync(CancellationToken.None);
+        Assert.True(await packageStore.TryCreateLockAsync(CancellationToken.None));
+        var (service, updater, _) = CreateService(name: "fresh-disk-lock", packageStore: packageStore);
+
+        var check = await service.CheckAsync(UpdateTriggerKind.Manual);
+        var download = await service.DownloadAsync(UpdateTriggerKind.Manual);
+        var apply = await service.ApplyAsync(UpdateTriggerKind.Manual);
+        var status = await service.GetStatusAsync();
+
+        Assert.Equal("UPDATE_LOCK_ACTIVE", check.ApplicationErrorCode);
+        Assert.Equal("UPDATE_LOCK_ACTIVE", download.ApplicationErrorCode);
+        Assert.Equal("UPDATE_LOCK_ACTIVE", apply.ApplicationErrorCode);
+        Assert.Equal(0, updater.CheckCalls);
+        Assert.Equal(0, updater.DownloadCalls);
+        Assert.Equal(0, updater.InstallCalls);
+        Assert.True(status.IsLocked);
+        Assert.Equal("UPDATE_LOCK_ACTIVE", status.LastErrorCode);
+        Assert.DoesNotContain(service.GetHistory(), h => h.Operation == UpdateOperationKind.Backup);
+        Assert.Equal(3, service.GetHistory().Count(h => h.ApplicationErrorCode == "UPDATE_LOCK_ACTIVE"));
+    }
+
+    [Fact]
+    public async Task HeldApplicationCrossProcessOperationLock_RejectsOperationsAcrossProcessBoundary()
+    {
+        const string name = "held-cross-process-operation-lock";
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        var packageStore = CreatePackageStore(workspace);
+        var (service, updater, _) = CreateService(name: name, packageStore: packageStore);
+        var lockPath = CrossProcessUpdateOperationLock.GetPath(workspace);
+        var externalLockProcess = await StartExternalLockProbeAsync(lockPath);
+        try
+        {
+            var rejected = await service.CheckAsync(UpdateTriggerKind.Automatic);
+
+            Assert.Equal("UPDATE_LOCK_ACTIVE", rejected.ApplicationErrorCode);
+            Assert.Equal(0, updater.CheckCalls);
+            Assert.True(File.Exists(lockPath));
+        }
+        finally
+        {
+            await StopExternalLockProbeAsync(externalLockProcess);
+        }
+
+        var acceptedAfterRelease = await service.CheckAsync(UpdateTriggerKind.Automatic);
+        Assert.Equal("UpdateAvailable", acceptedAfterRelease.State);
+        Assert.Equal(1, updater.CheckCalls);
+    }
+
+    [Fact]
+    public async Task UnheldApplicationOperationLockFile_IsDiagnosticOnlyAndDoesNotBlockAfterProcessLoss()
+    {
+        const string name = "unheld-cross-process-operation-lock-file";
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        Directory.CreateDirectory(workspace);
+        var packageStore = CreatePackageStore(workspace);
+        var lockPath = CrossProcessUpdateOperationLock.GetPath(workspace);
+        await File.WriteAllTextAsync(lockPath, JsonSerializer.Serialize(new
+        {
+            operation = "Check",
+            trigger = "Manual",
+            processId = int.MaxValue,
+            processStartTimeUtcTicks = 0L,
+            createdAtUtc = DateTimeOffset.UtcNow,
+        }));
+        var (service, updater, _) = CreateService(name: name, packageStore: packageStore);
+
+        var accepted = await service.CheckAsync(UpdateTriggerKind.Manual);
+
+        Assert.Equal("UpdateAvailable", accepted.State);
+        Assert.Equal(1, updater.CheckCalls);
+        Assert.True(File.Exists(lockPath));
+    }
+
+    [Fact]
+    public async Task SuccessfulDetachedInstallationMarker_ReconcilesFinalApplyWithoutDuplicatingPreservedBackup()
+    {
+        const string name = "success-marker-reconciliation";
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        var packageStore = CreatePackageStore(workspace);
+        var (service, _, store) = CreateService(name: name, packageStore: packageStore);
+
+        var applyHandoff = await service.ApplyAsync(UpdateTriggerKind.Automatic);
+        Assert.Equal("InstallationStarted", applyHandoff.LibraryResultCode);
+        Assert.Single(store.GetHistory(), h => h.Operation == UpdateOperationKind.Backup);
+        Assert.DoesNotContain(store.GetHistory(), h => h.Operation == UpdateOperationKind.Apply);
+
+        var attemptId = await WriteInstallationResultMarkerFromDescriptorAsync(
+            workspace,
+            outcome: "Success",
+            rollbackAttempted: false,
+            rollbackSucceeded: false,
+            failureMessage: null);
+        var reconciler = new UpdateInstallationReconciler(packageStore, store);
+
+        await reconciler.ReconcilePendingAsync();
+        await reconciler.ReconcilePendingAsync();
+
+        var history = store.GetHistory();
+        Assert.Equal(2, history.Count);
+        Assert.Single(history, h => h.Operation == UpdateOperationKind.Backup);
+        var apply = Assert.Single(history, h => h.Operation == UpdateOperationKind.Apply);
+        Assert.Equal("Success", apply.Outcome);
+        Assert.Equal("InstallationCompleted", apply.State);
+        Assert.Equal(UpdateTriggerKind.Automatic, apply.Trigger);
+        Assert.Contains(UpdateInstallationAudit.ApplyEventId(attemptId), apply.DetailsJson);
+        Assert.DoesNotContain(history, h => h.Operation == UpdateOperationKind.Rollback);
+        Assert.False(File.Exists(UpdateInstallationAudit.GetResultMarkerPath(workspace)));
+        Assert.True(File.Exists(UpdateInstallationAudit.GetReconciledMarkerPath(workspace, attemptId)));
+
+        var restartedReconciler = new UpdateInstallationReconciler(packageStore, store);
+        await restartedReconciler.ReconcilePendingAsync();
+        Assert.Equal(2, store.GetHistory().Count);
+    }
+
+    [Fact]
+    public async Task OperationEnteringWhileResultMarkerPending_IsRejectedButReconcilesForNextOperation()
+    {
+        const string name = "pending-marker-blocks-current-operation";
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        var packageStore = CreatePackageStore(workspace);
+        var (service, updater, _) = CreateService(name: name, packageStore: packageStore);
+        await service.ApplyAsync(UpdateTriggerKind.Automatic);
+        await WriteInstallationResultMarkerFromDescriptorAsync(
+            workspace,
+            outcome: "Success",
+            rollbackAttempted: false,
+            rollbackSucceeded: false,
+            failureMessage: null);
+
+        var rejected = await service.CheckAsync(UpdateTriggerKind.Manual);
+        var acceptedAfterReconciliation = await service.CheckAsync(UpdateTriggerKind.Manual);
+
+        Assert.Equal("UPDATE_LOCK_ACTIVE", rejected.ApplicationErrorCode);
+        Assert.Equal("UpdateAvailable", acceptedAfterReconciliation.State);
+        Assert.Equal(1, updater.CheckCalls);
+        Assert.Contains(service.GetHistory(), h => h.Operation == UpdateOperationKind.Apply && h.State == "InstallationCompleted");
+        Assert.Contains(service.GetHistory(), h => h.Operation == UpdateOperationKind.Check
+            && h.Trigger == UpdateTriggerKind.Manual
+            && h.ApplicationErrorCode == "UPDATE_LOCK_ACTIVE");
+    }
+
+    [Fact]
+    public async Task MalformedResultMarker_FailsClosedUntilOperatorRemovesUnresolvedEvidence()
+    {
+        const string name = "malformed-result-marker";
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        Directory.CreateDirectory(workspace);
+        var packageStore = CreatePackageStore(workspace);
+        var markerPath = UpdateInstallationAudit.GetResultMarkerPath(workspace);
+        await File.WriteAllTextAsync(markerPath, "{not-json");
+        var (service, updater, _) = CreateService(name: name, packageStore: packageStore);
+
+        var rejected = await service.CheckAsync(UpdateTriggerKind.Manual);
+
+        Assert.Equal("UPDATE_LOCK_ACTIVE", rejected.ApplicationErrorCode);
+        Assert.Equal(0, updater.CheckCalls);
+        File.Delete(markerPath);
+        var acceptedAfterEvidenceRemoval = await service.CheckAsync(UpdateTriggerKind.Manual);
+        Assert.Equal("UpdateAvailable", acceptedAfterEvidenceRemoval.State);
+        Assert.Equal(1, updater.CheckCalls);
+    }
+
+    [Fact]
+    public async Task RollbackDetachedInstallationMarker_ReconcilesCompleteAuditExactlyOnceAfterDatabaseRestore()
+    {
+        const string name = "rollback-marker-reconciliation";
+        var dataDirectory = Path.Combine(TempRoot, name, "data");
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        var packageStore = CreatePackageStore(workspace);
+        var (service, _, _) = CreateService(name: name, packageStore: packageStore);
+
+        var applyHandoff = await service.ApplyAsync(UpdateTriggerKind.Automatic);
+        Assert.Equal("InstallationStarted", applyHandoff.LibraryResultCode);
+        var attemptId = await WriteInstallationResultMarkerFromDescriptorAsync(
+            workspace,
+            outcome: "Failed",
+            rollbackAttempted: true,
+            rollbackSucceeded: true,
+            failureMessage: "synthetic health probe failure");
+
+        // Reproduce the production rollback effect exactly at the database boundary: the installer restores the
+        // SQLite image from before the Backup/Apply orchestration entries, physically removing those later rows.
+        var descriptor = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(workspace, RollbackAwareUpdateScriptGenerator.DatabaseRollbackFileName)));
+        var backupPath = descriptor.RootElement.GetProperty("backupPath").GetString()!;
+        var databasePath = TestDatabase.CreateInitializer(dataDirectory).GetDatabasePath();
+        File.Copy(backupPath, databasePath, overwrite: true);
+
+        var restoredDatabase = TestDatabase.CreateInitializer(dataDirectory);
+        restoredDatabase.Initialize();
+        var restoredStore = new UpdateHistoryStore(restoredDatabase);
+        Assert.Empty(restoredStore.GetHistory());
+        var reconciler = new UpdateInstallationReconciler(packageStore, restoredStore);
+
+        await reconciler.ReconcilePendingAsync();
+
+        var history = restoredStore.GetHistory();
+        Assert.Equal(3, history.Count);
+        var backup = Assert.Single(history, h => h.Operation == UpdateOperationKind.Backup);
+        var apply = Assert.Single(history, h => h.Operation == UpdateOperationKind.Apply);
+        var rollback = Assert.Single(history, h => h.Operation == UpdateOperationKind.Rollback);
+        Assert.Equal("Success", backup.Outcome);
+        Assert.Equal("Failed", apply.Outcome);
+        Assert.Equal("InstallationFailed", apply.State);
+        Assert.Equal("UPDATE_INSTALLATION_FAILED", apply.ApplicationErrorCode);
+        Assert.Contains("synthetic health probe failure", apply.Message);
+        Assert.Equal("Success", rollback.Outcome);
+        Assert.Equal("RollbackCompleted", rollback.State);
+        Assert.Equal(UpdateTriggerKind.Automatic, apply.Trigger);
+        Assert.Contains(UpdateInstallationAudit.BackupEventId(attemptId), backup.DetailsJson);
+        Assert.Contains(UpdateInstallationAudit.ApplyEventId(attemptId), apply.DetailsJson);
+        Assert.Contains(UpdateInstallationAudit.RollbackEventId(attemptId), rollback.DetailsJson);
+        Assert.False(File.Exists(UpdateInstallationAudit.GetResultMarkerPath(workspace)));
+        Assert.True(File.Exists(UpdateInstallationAudit.GetReconciledMarkerPath(workspace, attemptId)));
+
+        // A process-like recreation must not book the consumed marker a second time.
+        var restartedDatabase = TestDatabase.CreateInitializer(dataDirectory);
+        restartedDatabase.Initialize();
+        var restartedStore = new UpdateHistoryStore(restartedDatabase);
+        await new UpdateInstallationReconciler(packageStore, restartedStore).ReconcilePendingAsync();
+        Assert.Equal(3, restartedStore.GetHistory().Count);
+        Assert.Single(restartedStore.GetHistory(), h => h.Operation == UpdateOperationKind.Backup);
+        Assert.Single(restartedStore.GetHistory(), h => h.Operation == UpdateOperationKind.Apply);
+        Assert.Single(restartedStore.GetHistory(), h => h.Operation == UpdateOperationKind.Rollback);
+    }
+
+    private static async Task<string> WriteInstallationResultMarkerFromDescriptorAsync(
+        string workspace,
+        string outcome,
+        bool rollbackAttempted,
+        bool rollbackSucceeded,
+        string? failureMessage)
+    {
+        var descriptorPath = Path.Combine(workspace, RollbackAwareUpdateScriptGenerator.DatabaseRollbackFileName);
+        using var descriptor = JsonDocument.Parse(await File.ReadAllTextAsync(descriptorPath));
+        var audit = descriptor.RootElement.GetProperty("audit");
+        var backup = audit.GetProperty("backup");
+        var attemptId = audit.GetProperty("installationAttemptId").GetString()!;
+        var now = DateTimeOffset.UtcNow;
+        var payload = new
+        {
+            schemaVersion = 1,
+            attemptId,
+            trigger = audit.GetProperty("trigger").GetString()!,
+            outcome,
+            expectedVersion = "9.9.9-test",
+            startedAtUtc = now.AddMinutes(-2).ToString("O"),
+            completedAtUtc = now.ToString("O"),
+            rollbackAttempted,
+            rollbackSucceeded,
+            failureMessage,
+            applicationBackupDirectory = rollbackAttempted ? Path.Combine(workspace, "application-backup-test") : null,
+            databaseBackup = new
+            {
+                path = backup.GetProperty("path").GetString()!,
+                manifestPath = backup.GetProperty("manifestPath").GetString()!,
+                sha256 = backup.GetProperty("sha256").GetString()!,
+                sizeBytes = backup.GetProperty("sizeBytes").GetInt64(),
+                appliedMigrations = backup.GetProperty("appliedMigrations").GetInt64(),
+                createdAtUtc = backup.GetProperty("createdAtUtc").GetString()!,
+            },
+            databasePath = descriptor.RootElement.GetProperty("databasePath").GetString()!,
+        };
+        await File.WriteAllTextAsync(
+            UpdateInstallationAudit.GetResultMarkerPath(workspace),
+            JsonSerializer.Serialize(payload));
+        return attemptId;
+    }
+
+    private static async Task<Process> StartExternalLockProbeAsync(string lockPath)
+    {
+        var probeDll = GetExternalLockProbePath();
+        var startInfo = new ProcessStartInfo("dotnet", $"\"{probeDll}\" \"{lockPath}\"")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        var process = Process.Start(startInfo) ?? throw new InvalidOperationException("The external update-lock probe could not be started.");
+        var readyLine = process.StandardOutput.ReadLineAsync();
+        var completed = await Task.WhenAny(readyLine, Task.Delay(TimeSpan.FromSeconds(10)));
+        if (!ReferenceEquals(completed, readyLine) || await readyLine != "LOCKED")
+        {
+            var error = process.HasExited ? await process.StandardError.ReadToEndAsync() : "probe did not signal lock acquisition";
+            process.Kill(entireProcessTree: true);
+            process.Dispose();
+            throw new InvalidOperationException("The external update-lock probe did not acquire its lock: " + error);
+        }
+
+        return process;
+    }
+
+    private static async Task StopExternalLockProbeAsync(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.StandardInput.Close();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await process.WaitForExitAsync(timeout.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+        }
+        finally
+        {
+            process.Dispose();
+        }
+    }
+
+    private static string GetExternalLockProbePath()
+    {
+        var testOutputDirectory = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = testOutputDirectory.Parent?.Name ?? "Debug";
+        var targetFramework = testOutputDirectory.Name;
+        var repositoryRoot = testOutputDirectory.Parent?.Parent?.Parent?.Parent?.Parent?.FullName
+            ?? throw new InvalidOperationException("The repository root could not be derived from the test output path.");
+        var probeDll = Path.Combine(
+            repositoryRoot,
+            "tests",
+            "Fondslupe.UpdateLockProbe",
+            "bin",
+            configuration,
+            targetFramework,
+            "Fondslupe.UpdateLockProbe.dll");
+        Assert.True(File.Exists(probeDll), $"External lock probe assembly missing at '{probeDll}'. Build the solution before running tests.");
+        return probeDll;
     }
 
     private static FileSystemAutoUpdatePackageStore CreatePackageStore(string workspace, TimeProvider? timeProvider = null)

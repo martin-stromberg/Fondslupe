@@ -15,6 +15,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     private readonly UpdateHistoryStore _history;
     private readonly DatabaseBackupService _backupService;
     private readonly IAutoUpdatePackageStore _packageStore;
+    private readonly UpdateInstallationReconciler _installationReconciler;
     private readonly Func<UpdateOperationKind, CancellationToken, Task>? _automaticStepTransition;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
 
@@ -24,18 +25,21 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     /// <param name="backupService">The mandatory pre-update database backup service.</param>
     /// <param name="packageStore">The msTools package store exposing lock and workspace state.</param>
     /// <param name="automaticStepTransition">Optional test seam invoked while the continuous automatic-run lock remains held.</param>
+    /// <param name="installationReconciler">Optional shared cross-process installation-state reconciler.</param>
     public UpdateOrchestrationService(
         IAutoUpdateOrchestrator updater,
         UpdateHistoryStore history,
         DatabaseBackupService backupService,
         IAutoUpdatePackageStore packageStore,
-        Func<UpdateOperationKind, CancellationToken, Task>? automaticStepTransition = null)
+        Func<UpdateOperationKind, CancellationToken, Task>? automaticStepTransition = null,
+        UpdateInstallationReconciler? installationReconciler = null)
     {
         _updater = updater;
         _history = history;
         _backupService = backupService;
         _packageStore = packageStore;
         _automaticStepTransition = automaticStepTransition;
+        _installationReconciler = installationReconciler ?? new UpdateInstallationReconciler(packageStore, history);
     }
 
     /// <inheritdoc />
@@ -43,8 +47,9 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     {
         try
         {
+            var blockingReason = await _installationReconciler.GetBlockingReasonAsync(cancellationToken);
             var status = await _updater.GetStatusAsync(cancellationToken);
-            return new UpdateStatusSnapshot(
+            var snapshot = new UpdateStatusSnapshot(
                 status.State.ToString(),
                 status.InstalledVersion,
                 status.AvailableVersion,
@@ -54,6 +59,14 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
                 status.LastError,
                 status.LastErrorCode?.ToString(),
                 DateTimeOffset.UtcNow);
+            return blockingReason is null
+                ? snapshot
+                : snapshot with
+                {
+                    IsLocked = true,
+                    LastError = snapshot.LastError ?? blockingReason,
+                    LastErrorCode = snapshot.LastErrorCode is null or "None" ? "UPDATE_LOCK_ACTIVE" : snapshot.LastErrorCode,
+                };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -94,6 +107,31 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
 
         try
         {
+            using var crossProcessOperationLock = await CrossProcessUpdateOperationLock.TryAcquireAsync(
+                _packageStore.RootDirectory,
+                UpdateOperationKind.Check,
+                UpdateTriggerKind.Automatic,
+                cancellationToken);
+            if (crossProcessOperationLock is null)
+            {
+                var rejected = CreateLockRejection(
+                    UpdateOperationKind.Check,
+                    UpdateTriggerKind.Automatic,
+                    "Another application process already holds the update operation lock; the automatic impulse was rejected instead of installing twice.");
+                _history.Record(rejected);
+                return rejected;
+            }
+
+            var crossProcessRejection = await CreateCrossProcessLockRejectionIfNeededAsync(
+                UpdateOperationKind.Check,
+                UpdateTriggerKind.Automatic,
+                cancellationToken);
+            if (crossProcessRejection is not null)
+            {
+                _history.Record(crossProcessRejection);
+                return crossProcessRejection;
+            }
+
             var check = await ExecuteOperationCoreAsync(
                 UpdateOperationKind.Check,
                 UpdateTriggerKind.Automatic,
@@ -149,6 +187,31 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
 
         try
         {
+            // Import any completed detached-installation outcome first. Resetting a stale lock must never erase
+            // or bypass the rollback-safe audit evidence left by the installer.
+            await _installationReconciler.ReconcilePendingAsync(cancellationToken);
+
+            using var acquiredResetLock = await CrossProcessUpdateOperationLock.TryAcquireAsync(
+                _packageStore.RootDirectory,
+                UpdateOperationKind.ResetLock,
+                trigger,
+                cancellationToken);
+            if (acquiredResetLock is null)
+            {
+                var rejected = new UpdateOperationResult(
+                    UpdateOperationKind.ResetLock,
+                    trigger,
+                    "Skipped",
+                    "LockRejected",
+                    "ApplicationLockRejected",
+                    "UPDATE_LOCK_ACTIVE",
+                    "Another application process acquired the update operation lock during reset; the lock was not reset.",
+                    null,
+                    DateTimeOffset.UtcNow);
+                _history.Record(rejected);
+                return rejected;
+            }
+
             var createdAt = await _packageStore.GetLockCreatedAtAsync(cancellationToken);
             UpdateOperationResult result;
             if (!createdAt.HasValue)
@@ -237,6 +300,28 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
 
         try
         {
+            using var crossProcessOperationLock = await CrossProcessUpdateOperationLock.TryAcquireAsync(
+                _packageStore.RootDirectory,
+                operation,
+                trigger,
+                cancellationToken);
+            if (crossProcessOperationLock is null)
+            {
+                var rejected = CreateLockRejection(
+                    operation,
+                    trigger,
+                    "Another application process already holds the update operation lock; the request was rejected instead of installing twice.");
+                _history.Record(rejected);
+                return rejected;
+            }
+
+            var crossProcessRejection = await CreateCrossProcessLockRejectionIfNeededAsync(operation, trigger, cancellationToken);
+            if (crossProcessRejection is not null)
+            {
+                _history.Record(crossProcessRejection);
+                return crossProcessRejection;
+            }
+
             return await ExecuteOperationCoreAsync(operation, trigger, action, cancellationToken);
         }
         finally
@@ -253,17 +338,45 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     {
         try
         {
-            var backupFailure = await CreatePreUpdateBackupAsync(operation, trigger, cancellationToken);
-            if (backupFailure is not null)
+            var backupOutcome = await CreatePreUpdateBackupAsync(operation, trigger, cancellationToken);
+            if (backupOutcome.Failure is not null)
             {
-                _history.Record(backupFailure);
-                return backupFailure;
+                _history.Record(backupOutcome.Failure);
+                return backupOutcome.Failure;
             }
 
             var libraryResult = await action(cancellationToken);
             var status = await SafeGetStatusAsync(cancellationToken);
             var result = Translate(operation, trigger, libraryResult, status?.AvailableVersion);
-            _history.Record(result);
+            if (backupOutcome.Context is not null)
+            {
+                var auditEventId = UpdateInstallationAudit.ApplyEventId(backupOutcome.Context.InstallationAttemptId);
+                result = result with
+                {
+                    DetailsJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["auditEventId"] = auditEventId,
+                        ["installationAttemptId"] = backupOutcome.Context.InstallationAttemptId,
+                        ["detachedOutcomeSource"] = UpdateInstallationAudit.ResultMarkerFileName,
+                    }),
+                };
+
+                // InstallationStarted only means that the detached script process was launched. Persisting that
+                // transient state as the final Apply audit would either be wrong after success or be physically
+                // removed by a rollback. The script result marker is therefore the authoritative final Apply event;
+                // synchronous failures before detachment continue to be persisted immediately.
+                var detachedInstallationStarted = operation == UpdateOperationKind.Apply
+                    && libraryResult.Code == AutoUpdateResultCode.InstallationStarted;
+                if (!detachedInstallationStarted)
+                {
+                    _history.Record(result);
+                }
+            }
+            else
+            {
+                _history.Record(result);
+            }
+
             return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -291,7 +404,21 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
         }
     }
 
-    private static UpdateOperationResult CreateLockRejection(UpdateOperationKind operation, UpdateTriggerKind trigger)
+    private async Task<UpdateOperationResult?> CreateCrossProcessLockRejectionIfNeededAsync(
+        UpdateOperationKind operation,
+        UpdateTriggerKind trigger,
+        CancellationToken cancellationToken)
+    {
+        var blockingReason = await _installationReconciler.GetBlockingReasonAsync(cancellationToken);
+        return blockingReason is null
+            ? null
+            : CreateLockRejection(operation, trigger, blockingReason);
+    }
+
+    private static UpdateOperationResult CreateLockRejection(
+        UpdateOperationKind operation,
+        UpdateTriggerKind trigger,
+        string? message = null)
         => new(
             operation,
             trigger,
@@ -299,42 +426,59 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
             "LockRejected",
             "ApplicationLockRejected",
             "UPDATE_LOCK_ACTIVE",
-            "Another update operation is already active; the request was rejected instead of installing twice.",
+            message ?? "Another update operation is already active; the request was rejected instead of installing twice.",
             null,
             DateTimeOffset.UtcNow);
 
-
-    private async Task<UpdateOperationResult?> CreatePreUpdateBackupAsync(
+    private async Task<PreUpdateBackupOutcome> CreatePreUpdateBackupAsync(
         UpdateOperationKind operation,
         UpdateTriggerKind trigger,
         CancellationToken cancellationToken)
     {
         if (operation is not UpdateOperationKind.Apply)
         {
-            return null;
+            return new PreUpdateBackupOutcome(null, null);
         }
 
         try
         {
             var backup = await _backupService.CreateBackupAsync(cancellationToken);
             Directory.CreateDirectory(_packageStore.RootDirectory);
+            var installationAttemptId = Guid.NewGuid().ToString("N");
             var rollbackMetadata = JsonSerializer.Serialize(new
             {
                 backupPath = backup.BackupPath,
                 databasePath = _backupService.GetDatabasePath(),
                 sha256 = backup.Sha256,
+                audit = new
+                {
+                    installationAttemptId,
+                    trigger = trigger.ToString(),
+                    backup = new
+                    {
+                        path = backup.BackupPath,
+                        manifestPath = backup.ManifestPath,
+                        sha256 = backup.Sha256,
+                        sizeBytes = backup.SizeBytes,
+                        appliedMigrations = backup.AppliedMigrations,
+                        createdAtUtc = backup.CreatedAtUtc.ToString("O"),
+                    },
+                },
             });
             await File.WriteAllTextAsync(
                 Path.Combine(_packageStore.RootDirectory, RollbackAwareUpdateScriptGenerator.DatabaseRollbackFileName),
                 rollbackMetadata,
                 cancellationToken);
-            var details = JsonSerializer.Serialize(new
+            var backupEventId = UpdateInstallationAudit.BackupEventId(installationAttemptId);
+            var details = JsonSerializer.Serialize(new Dictionary<string, object?>
             {
-                backupPath = backup.BackupPath,
-                manifestPath = backup.ManifestPath,
-                sha256 = backup.Sha256,
-                sizeBytes = backup.SizeBytes,
-                appliedMigrations = backup.AppliedMigrations,
+                ["auditEventId"] = backupEventId,
+                ["installationAttemptId"] = installationAttemptId,
+                ["backupPath"] = backup.BackupPath,
+                ["manifestPath"] = backup.ManifestPath,
+                ["sha256"] = backup.Sha256,
+                ["sizeBytes"] = backup.SizeBytes,
+                ["appliedMigrations"] = backup.AppliedMigrations,
             });
             _history.Record(new UpdateOperationResult(
                 UpdateOperationKind.Backup,
@@ -345,9 +489,9 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
                 null,
                 "Pre-update database backup created and integrity-checked.",
                 null,
-                DateTimeOffset.UtcNow,
+                backup.CreatedAtUtc,
                 details));
-            return null;
+            return new PreUpdateBackupOutcome(null, new InstallationAuditContext(installationAttemptId));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -361,7 +505,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
                 ex.Message,
                 null,
                 DateTimeOffset.UtcNow));
-            return new UpdateOperationResult(
+            return new PreUpdateBackupOutcome(new UpdateOperationResult(
                 operation,
                 trigger,
                 "Failed",
@@ -370,9 +514,13 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
                 "UPDATE_BACKUP_FAILED",
                 "Update was not started because the mandatory pre-update database backup failed.",
                 null,
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow), null);
         }
     }
+
+    private sealed record InstallationAuditContext(string InstallationAttemptId);
+
+    private sealed record PreUpdateBackupOutcome(UpdateOperationResult? Failure, InstallationAuditContext? Context);
 
     private async Task<AutoUpdateStatusSnapshot?> SafeGetStatusAsync(CancellationToken cancellationToken)
     {
