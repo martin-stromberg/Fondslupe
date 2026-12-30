@@ -14,11 +14,15 @@ if (ClientCommandLineRunner.IsClientCommand(args))
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ASP.NET Core's per-request Hosting diagnostics include the raw URL and Content-Type header. Both are
-// attacker-controlled byte strings; a machine token can be placed in either one before any middleware can
-// canonicalize it. Disable those informational access-style logs rather than persist secrets into the
-// application log. Application/security audit events remain in the dedicated SQLite audit trail.
-builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+// ASP.NET Core framework diagnostics can embed raw, attacker-controlled request paths in their
+// Debug/Trace messages: per-request Hosting diagnostics include the raw URL, routing diagnostics
+// (DfaMatcher candidate and static-asset constraint output) repeat the unmatched or matched request
+// path, static-file/static-asset resolution logs request paths and Kestrel bad-request or transport
+// diagnostics can contain escaped raw request-line bytes. A machine token can be placed in the URL
+// path before any middleware can canonicalize it, so these categories receive a hard Warning floor
+// that operator Trace/Debug configuration cannot undermine. Verbose logging remains fully available
+// for every other category. Application/security audit events remain in the dedicated SQLite audit trail.
+builder.Services.AddSingleton<Microsoft.Extensions.Options.IPostConfigureOptions<LoggerFilterOptions>, FrameworkPathLogFilterEnforcement>();
 
 var dataDirectory = FondslupePaths.ResolveDataDirectory(builder.Configuration, builder.Environment.ContentRootPath);
 var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirectory);

@@ -143,3 +143,34 @@ Die Transportanalyse fand zusaetzliche, nicht in den drei Abweichungen genannte 
 ## Fazit
 
 Der Plan wurde vollständig umgesetzt. Die lokale Abnahme ist belastbar und der Endstand ist konsistent. Die einzigen nicht geschlossenen Nachweise sind die von Anfang an externen Testinstanz-/Pre-Release-Nachweise AK 3.15 und AK 3.16.
+
+## Korrektur nach unabhaengiger Abnahme (Durchlauf 3)
+
+### Abweichung 1 (mittel): URL-Pfad -> ASP.NET-Framework-Pfadlogs unter Debug/Trace (AK 3.1)
+
+Der Dritte Abnahmedurchlauf wies nach, dass ein vollstaendiges Maschinentoken ueber den URL-Pfad `/mcp/<TOKEN>` in Framework-Logmeldungen niedergelegt werden kann, sobald ein Betreiber Debug-/Trace-Logging aktiviert. Die bisherige Haertung filterte nur `Microsoft.AspNetCore.Hosting.Diagnostics` und war zudem als einfache `AddFilter`-Regel durch eine exakt gleich lange oder laengere Konfigurationsregel unterlaufbar.
+
+**Systematische Kategorien-Analyse.** Geprueft wurde, welche ASP.NET-Core-Framework-Kategorien ueberhaupt rohe, angreiferkontrollierte Request-Pfade/URLs in ihre Diagnostikmeldungen uebernehmen koennen (net10.0):
+
+| Kategorie(-Teilbaum) | Pfadfuehrende Meldungen | Befund |
+|---|---|---|
+| `Microsoft.AspNetCore.Hosting.Diagnostics` | `Request starting/finished` mit roher URL und Content-Type, **bereits auf Information** | Empirisch im eigenen Mitschnitt reproduziert (Token 2x pro Request) |
+| `Microsoft.AspNetCore.Routing` (u.a. `Matching.DfaMatcher`) | Kandidaten-/Match-Debugausgabe mit rohem Request-Pfad und Static-Asset-Constraint-Werten | Empirisch reproduziert (mehrere Eintraege pro Request, exakt die vom Pruefer beschriebenen DfaMatcher-/Static-Asset-Constraint-Meldungen) |
+| `Microsoft.AspNetCore.StaticFiles` | StaticFileMiddleware protokolliert aufgeloeste Request-Pfade | Statisch belegt, im Produktivcode nicht aktiv genutzt, dennoch geklemmt |
+| `Microsoft.AspNetCore.StaticAssets` | MapStaticAssets-Serving-Infrastruktur protokolliert Request-Pfade | Defensiv geklemmt (die beobachteten Static-Asset-Meldungen stammten faktisch aus dem DfaMatcher-Teilbaum) |
+| `Microsoft.AspNetCore.Hosting.StaticWebAssets` | Manifest-/Pfadaufloesung der Static Web Assets | Defensiv geklemmt |
+| `Microsoft.AspNetCore.Server.Kestrel` | Bad-Request-Diagnostik enthaelt escaped rohe Request-Line-Bytes; Transport-Trace kann Headerwerte wie das Request-Target enthalten | Statisch belegt; durch TestServer nicht dynamisch pruefbar, dennoch geklemmt, weil Produktion reale Kestrel-Prozesse nutzt |
+| `Microsoft.AspNetCore.Server.IIS` | In-Process-IIS-Spiegel der Kestrel-artigen Verbindungs-/Bad-Request-Diagnostik | Defensiv geklemmt, da IIS-Hosting ein unterstuetztes Betriebsszenario ist |
+
+Nicht pfadfuehrend und daher bewusst nicht geklemmt: `Microsoft.AspNetCore.Components*`/SignalR (Verbindungs-IDs, Hub-Methoden, keine rohen Request-Pfade), `Microsoft.AspNetCore.Http.Result.*` (statische Typmeldungen) sowie die ueblichen Error-/Warning-Kanaele der `Microsoft.AspNetCore.Diagnostics`-Infrastruktur — letztere koennen und duerfen betrieblich nicht stummgeschaltet werden; der MCP-Pfad ist dort bereits durch die konstante Guard-Fehlerhuelle ohne Exceptiontext abgedeckt. Die Anwendung selbst loggt den rohen Pfad nirgends: Alle eigenen Logmeldungen sind konstant oder enthalten nur kanonische, nicht angreiferkontrollierte Werte (Migrationen, Loopback-Warnung, Guard-Fehler); die Audit-Pipeline schreibt ausschliesslich kanonisierte Endpunkte in den SQLite-Trail, nicht in stdout (bestaetigt durch Volltextpruefung von `src/Fondslupe.Web`).
+
+**Korrektur.** `src/Fondslupe.Web/Security/FrameworkPathLogFilterEnforcement.cs` implementiert die Klemme als `IPostConfigureOptions<LoggerFilterOptions>` statt als einfache Filterregel:
+
+1. Jede Regel — konfigurations- oder codedefiniert, global oder provider-spezifisch — die strikt in einen geklemmten Teilbaum hineinreicht und ein Mindestlevel unter Warning erlauben wuerde, wird entfernt. Mindestens so strenge Regeln (>= Warning) bleiben unangetastet.
+2. Anschliessend werden die Bodenregeln (`Warning` je Teilbaum) als letzte Regeln angefuegt.
+
+Begruendung der Nicht-Unterlaufbarkeit: Die Filterauswertung in `Microsoft.Extensions.Logging` bevorzugt den laengsten passenden Kategorie-Praefix und bei Gleichstand die spaetere Regel. Post-Konfiguration laeuft in der Options-Pipeline garantiert nach allen `IConfigureOptions`-Schritten — also auch nach den aus `appsettings.json` gebundenen Regeln und nach jedem Konfigurations-Reload. Eine laengere passende Regel als der exakt vollstaendige Kategoriename der emittierenden Framework-Klasse ist nicht ausdrueckbar, und exakt-benannte oder tiefere Unterraum-Regeln wurden zuvor entfernt. Verkuerzende Regeln wie `Microsoft.AspNetCore` oder `Default` bleiben absichtlich wirksam: Debug/Trace bleibt fuer alle anderen Kategorien voll konfigurierbar (Fehleranalyse), nur die pfadfuehrenden Framework-Kanaele sind unterschreitbar auf Warning geklemmt. Der Boden muss Warning (nicht Information) sein, weil die Hostingdiagnostik ihre pfadtragenden Start/Ende-Meldungen bereits auf Information emittiert — empirisch im eigenen Mitschnitt belegt.
+
+**Regressionstest.** `tests/Fondslupe.Tests/Security/FrameworkLogSecretHygieneTests.cs`: Testhost mit erzwungenem Trace-Level inklusive worst-case-exakter Kategorie-Ueberschreibungen (`Microsoft.AspNetCore.Routing.Matching.DfaMatcher` etc. auf Trace, zusaetzlich provider-spezifische Console-Regeln), Requests `GET /mcp/<tokenfoermige Zeichenkette>` in Klartext-, `%0a`-, `%2f`- und Escape-Byte-Varianten; der vollstaendige Log-Mitschnitt darf keines der fuenf Probe-Token enthalten. Nicht-Vakuum-Waechter: (a) Mitschnitt nicht leer, (b) eine Debug-Meldung in einer nicht geklemmten Kategorie (`Fondslupe.Tests.TraceProbe`) muss im Mitschnitt erscheinen — Beweis, dass erzwungenes Trace-Logging real durch die Pipeline fliesst —, (c) eine direkt in der geklemmten DfaMatcher-Kategorie emittierte Debug-Meldung darf nicht erscheinen — Beweis, dass die Klemme greift. Die `%00`-Variante des Pruefers ist durch TestServer nicht reproduzierbar (der Testhost selbst verwirft dekodierte Nullzeichen vor jeder Pipeline-Stufe); im Test dokumentiert.
+
+**Nicht-vakuoeser Gegenbeweis.** Mit voruebergehend deaktivierter Enforcement-Registrierung schlug derselbe Test fehl und zeigte das Token im Mitschnitt: 2x ueber `Microsoft.AspNetCore.Hosting.Diagnostics|Information` (`Request starting/finished ... /mcp/<TOKEN>`) und mehrfach ueber `Microsoft.AspNetCore.Routing.Matching.DfaMatcher|Debug` (Kandidatenfund, Static-Asset-Constraint-Ablehnung, Endpunkt-Validierung) — exakt der vom Pruefer beschriebene Kanal. Mit Enforcement ist der Mitschnitt tokenfrei und der Test gruen.

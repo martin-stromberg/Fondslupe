@@ -151,3 +151,22 @@ Alle neuen Proben laufen gegen den echten `WebApplicationFactory`-Host mit maxim
 Zusaetzlich blieben die bestehenden Funktionsproben `CreateMcpClient`, initialize/`notifications/initialized`, `tools/list` und alle vier Toolaufrufe gruen. Damit ist die striktere Transport- und Schemaauswahl nachweislich mit dem realen .NET-MCP-Client kompatibel.
 
 Gesamtlauf nach Korrekturrunde 2: `dotnet test Fondslupe.slnx --configuration Release --no-restore`: **131/131 bestanden, 0 Fehler, 0 uebersprungen** (zuvor 123). `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: sauber.
+
+## Korrektur Abnahme-Durchlauf 3 (Abweichung 1: URL-Pfad -> Framework-Pfadlogs)
+
+Neuer Regressionstest `tests/Fondslupe.Tests/Security/FrameworkLogSecretHygieneTests.cs` gegen den echten `WebApplicationFactory`-Host mit vollstaendig mitschneidendem `RecordingLoggerProvider`. Als Hostile-Konfiguration wird nicht nur `Microsoft.AspNetCore` pauschal, sondern jede einzelne pfadfuehrende Framework-Kategorie exakt bis zum vollen Klassennamen (`Microsoft.AspNetCore.Routing.Matching.DfaMatcher`, `Microsoft.AspNetCore.Hosting.Diagnostics`, `Microsoft.AspNetCore.StaticFiles`, `Microsoft.AspNetCore.StaticAssets`, `Microsoft.AspNetCore.Hosting.StaticWebAssets`, `Microsoft.AspNetCore.Server.Kestrel`, `Microsoft.AspNetCore.Server.IIS`) sowie zusaetzlich provider-spezifische Console-Regeln auf Trace erzwungen — die Korrektur muss also beweisen, dass sie konventionsseitig nicht unterlaufbar ist.
+
+| Probe | Ergebnis |
+|-------|----------|
+| `GET /mcp/<tokenfoermige Zeichenkette>` (Klartext) | HTTP 401, Token 0x im vollstaendigen Log-Mitschnitt |
+| Varianten mit `%0a`/`%0A`, `%2f`/`%2F`, `%1b`/`%5b` im Pfad um das Token | Jeweils 0x im Mitschnitt |
+| `%00`-Variante | Nicht durch TestServer reproduzierbar: Der Testhost verwirft dekodierte Nullzeichen bereits vor der Pipeline (strengere Grenze als Produktions-Kestrel); im Test dokumentiert. Der produktive `%00`-Kanal laeuft ueber dieselben geklemmten Framework-Kategorien |
+| Nicht-Vakuum-Waechter 1: Mitschnitt nicht leer | Bestanden (`Assert.NotEmpty`) |
+| Nicht-Vakuum-Waechter 2: Debug-Meldung in ungeklemmter Kategorie `Fondslupe.Tests.TraceProbe` muss im Mitschnitt erscheinen | Bestanden — erzwungenes Trace-Logging fliesst real durch die Pipeline, die Absenz-Assertionen sind nicht vakuoes |
+| Nicht-Vakuum-Waechter 3: Debug-Meldung direkt in der geklemmten Kategorie `Microsoft.AspNetCore.Routing.Matching.DfaMatcher` darf nicht erscheinen | Bestanden — die Klemme greift auch bei exakter Kategorieansprache |
+
+Nicht-vakuoeser Gegenbeweis ohne die Korrektur: Bei voruebergehend deaktivierter `FrameworkPathLogFilterEnforcement`-Registrierung schlug derselbe Test fehl; der Mitschnitt enthielt das Klartext-Token 2x ueber `Microsoft.AspNetCore.Hosting.Diagnostics|Information` (`Request starting`/`Request finished` mit voller URL) und mehrfach ueber `Microsoft.AspNetCore.Routing.Matching.DfaMatcher|Debug` (Kandidatenfund fuer Request-Pfad, Static-Asset-Constraint-Ablehnung, Endpunkt-Validierung). Damit ist sowohl der vom Pruefer beschriebene Kanal im Testhaus reproduziert als auch seine Schliessung belegt. Nebenbefund: Die Hostingdiagnostik traegt den Pfad bereits auf **Information**, weshalb der Boden zwingend Warning sein muss.
+
+Funktionsregression: Alle 131 bisherigen Tests unveraendert gruen; die MCP-/HTTP-Guard-, Audit- und E2E-Proben nutzen weiterhin erzwungenes Trace-Logging und verlieren durch die Klemme keine eigene Nachweiskraft, weil ihre Assertionen auf den nicht geklemmten Kategorien (`ModelContextProtocol.*`, anwendungseigene) und dem nicht-leeren Mitschnitt aufsetzen.
+
+Gesamtlauf nach Korrekturrunde 3: `dotnet test Fondslupe.slnx --configuration Release --no-restore`: **132/132 bestanden, 0 Fehler, 0 uebersprungen** (zuvor 131). `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: sauber.

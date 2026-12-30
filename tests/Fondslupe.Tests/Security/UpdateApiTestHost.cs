@@ -30,7 +30,10 @@ internal sealed class UpdateApiTestHost : IDisposable
     public string DataDirectory => Path.Combine(_tempRoot, "data");
     public string WorkspaceDirectory => Path.Combine(_tempRoot, "update-workspace");
 
-    public static UpdateApiTestHost Create(Action<FakeUpdater>? configureUpdater = null, bool useFixtureReleaseSource = false)
+    public static UpdateApiTestHost Create(
+        Action<FakeUpdater>? configureUpdater = null,
+        bool useFixtureReleaseSource = false,
+        IReadOnlyDictionary<string, string?>? additionalConfiguration = null)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "fondslupe-update-api-tests", Guid.NewGuid().ToString("N"));
         var updater = new FakeUpdater();
@@ -42,7 +45,7 @@ internal sealed class UpdateApiTestHost : IDisposable
         {
             builder.ConfigureAppConfiguration((_, config) =>
             {
-                config.AddInMemoryCollection(new Dictionary<string, string?>
+                var configuration = new Dictionary<string, string?>
                 {
                     ["Fondslupe:DataDirectory"] = Path.Combine(tempRoot, "data"),
                     ["Fondslupe:BackupDirectory"] = Path.Combine(tempRoot, "backups"),
@@ -51,7 +54,16 @@ internal sealed class UpdateApiTestHost : IDisposable
                     // attacker-controlled string reaches any server log even when the SDK logs everything.
                     ["Logging:LogLevel:Default"] = "Trace",
                     ["Logging:LogLevel:Microsoft.AspNetCore"] = "Trace",
-                });
+                };
+                if (additionalConfiguration is not null)
+                {
+                    foreach (var entry in additionalConfiguration)
+                    {
+                        configuration[entry.Key] = entry.Value;
+                    }
+                }
+
+                config.AddInMemoryCollection(configuration);
             });
             builder.ConfigureServices(services =>
             {
