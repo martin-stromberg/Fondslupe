@@ -145,8 +145,10 @@ jobs:
           fi
           echo "Security scan completed: no critical/high vulnerabilities."
 
-  pr-package-smoke:
+  pr-package-build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -189,56 +191,6 @@ jobs:
       - name: Validate manifest candidate against JSON Schema
         run: node scripts/validate-update-manifest-schema.mjs artifacts/update.json scripts/update-manifest.schema.json
 
-      - name: Smoke-run linux-x64 artifact
-        run: |
-          mkdir -p /tmp/fondslupe-smoke
-          unzip -q -o artifacts/Fondslupe-v${{ steps.version.outputs.version }}-linux-x64.zip -d /tmp/fondslupe-smoke
-          chmod +x /tmp/fondslupe-smoke/Fondslupe.Web
-          cd /tmp/fondslupe-smoke
-          mkdir -p smoke-data
-          Fondslupe__DataDirectory=/tmp/fondslupe-smoke/smoke-data ./Fondslupe.Web &
-          app_pid=$!
-          echo "Started smoke app pid $app_pid"
-          ok=0
-          for i in $(seq 1 30); do
-            if curl -fsS --max-time 3 http://127.0.0.1:5080/health > health.json 2>/dev/null; then
-              ok=1
-              break
-            fi
-            sleep 2
-          done
-          if [ "$ok" -ne 1 ]; then
-            echo "::error::linux-x64 smoke artifact did not answer /health."
-            kill $app_pid 2>/dev/null || true
-            exit 1
-          fi
-          cat health.json
-          grep -q '"status":"ok"' health.json || { echo "::error::Unexpected /health payload."; kill $app_pid 2>/dev/null || true; exit 1; }
-          grep -q "\"version\":\"${{ steps.version.outputs.version }}\"" health.json || { echo "::error::/health does not report the package version."; kill $app_pid 2>/dev/null || true; exit 1; }
-          kill $app_pid 2>/dev/null || true
-          echo "linux-x64 smoke test passed."
-
-      - name: Verify listener is loopback-only in smoke run
-        run: |
-          mkdir -p /tmp/fondslupe-smoke2
-          unzip -q -o artifacts/Fondslupe-v${{ steps.version.outputs.version }}-linux-x64.zip -d /tmp/fondslupe-smoke2
-          chmod +x /tmp/fondslupe-smoke2/Fondslupe.Web
-          cd /tmp/fondslupe-smoke2
-          mkdir -p smoke-data
-          Fondslupe__DataDirectory=/tmp/fondslupe-smoke2/smoke-data ./Fondslupe.Web > app.log 2>&1 &
-          app_pid=$!
-          sleep 8
-          if command -v ss >/dev/null 2>&1; then
-            ss -ltnp 2>/dev/null | grep 5080 || true
-            if ss -ltn 2>/dev/null | grep -E "(\*|0\.0\.0\.0):5080" >/dev/null; then
-              echo "::error::Application listens on a wildcard address - loopback-only contract broken."
-              kill $app_pid 2>/dev/null || true
-              exit 1
-            fi
-          fi
-          kill $app_pid 2>/dev/null || true
-          echo "Loopback listener verification passed."
-
       - name: Upload versioned artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -248,3 +200,77 @@ jobs:
             artifacts/Fondslupe-v${{ steps.version.outputs.version }}-linux-x64.zip
             artifacts/update.json
           retention-days: 30
+
+  pr-package-smoke-linux:
+    runs-on: ubuntu-latest
+    needs: pr-package-build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+
+      - name: Download versioned artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: fondslupe-packages-${{ github.run_id }}-${{ needs.pr-package-build.outputs.version }}
+          path: downloaded-artifact
+
+      - name: Smoke-run linux-x64 artifact
+        env:
+          PACKAGE_VERSION: ${{ needs.pr-package-build.outputs.version }}
+        run: bash scripts/test-linux-package-smoke.sh "downloaded-artifact/Fondslupe-v${PACKAGE_VERSION}-linux-x64.zip" "$PACKAGE_VERSION"
+
+  pr-package-smoke-windows:
+    runs-on: windows-latest
+    needs: pr-package-build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+
+      - name: Download versioned artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: fondslupe-packages-${{ github.run_id }}-${{ needs.pr-package-build.outputs.version }}
+          path: downloaded-artifact
+
+      - name: Smoke-run win-x64 artifact
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.pr-package-build.outputs.version }}
+        run: |
+          ./scripts/Test-WindowsPackageSmoke.ps1 `
+            -PackagePath ("downloaded-artifact/Fondslupe-v" + $env:PACKAGE_VERSION + "-win-x64.zip") `
+            -ExpectedVersion "$env:PACKAGE_VERSION"
+
+  # Required-context contract: the branch protection expects exactly the stable,
+  # non-matrix check-run name `pr-package-smoke`. The platform jobs intentionally use
+  # separate non-required names; this aggregator runs even when they fail or are skipped
+  # and is green only when both platform smokes succeeded.
+  pr-package-smoke:
+    runs-on: ubuntu-latest
+    needs:
+      - pr-package-smoke-linux
+      - pr-package-smoke-windows
+    if: always()
+    steps:
+      - name: Require both platform smoke results
+        env:
+          LINUX_SMOKE_RESULT: ${{ needs.pr-package-smoke-linux.result }}
+          WINDOWS_SMOKE_RESULT: ${{ needs.pr-package-smoke-windows.result }}
+        run: |
+          echo "linux-x64 smoke result: $LINUX_SMOKE_RESULT"
+          echo "win-x64 smoke result: $WINDOWS_SMOKE_RESULT"
+          if [ "$LINUX_SMOKE_RESULT" != "success" ] || [ "$WINDOWS_SMOKE_RESULT" != "success" ]; then
+            echo "::error::pr-package-smoke requires successful linux-x64 and win-x64 package smokes."
+            exit 1
+          fi
+          echo "Both platform package smokes passed."
