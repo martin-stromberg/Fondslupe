@@ -12,7 +12,7 @@ Im Milestone-Modell erfolgt der nächste Abgleich nach jedem Owner-Merge eines I
 
 ## Planungs-Pull-Request als dokumentarische Baseline
 
-Draft-PR #2 gegen `staging` wurde am 2026-12-29 aus dem initialen Planungs-/Tracking-Stand erstellt: https://github.com/martin-stromberg/Fondslupe/pull/2 — zum Erstellungszeitpunkt waren noch keine Checks vorhanden, weil das CI-Grundgerüst erst in Entwicklungsschritt 1 entsteht. Dieser PR ist keine Implementierungslieferung und kein kontinuierlicher Gesamt-Implementierungs-PR mehr. Er kann als dokumentarische Baseline vorab gemergt werden, erzeugt aber mangels Release-Workflow noch kein Release.
+Draft-PR #2 gegen `staging` wurde am 2026-12-29 aus dem initialen Planungs-/Tracking-Stand erstellt: https://github.com/martin-stromberg/Fondslupe/pull/2 — zum Erstellungszeitpunkt waren noch keine Checks vorhanden, weil das CI-Grundgerüst erst in Entwicklungsschritt 1 entsteht. Dieser PR ist keine Implementierungslieferung und kein kontinuierlicher Gesamt-Implementierungs-PR mehr. Er kann als dokumentarische Baseline vorab gemergt werden, erzeugt aber mangels Release-Workflow noch kein Release. **Nachtrag 2026-12-30:** PR #2 wurde unmerged geschlossen, nachdem die Branch-Protection auf  einen Merge ohne die bei ihm nicht existenten Pflichtcheck-Kontexte unmöglich gemacht hatte (erwarteter Bootstrapping-Effekt). Sein gesamter Inhalt ist im Schritt-1-Branch enthalten und geht über den Milestone-PR #3 in  ein; dokumentiert im Schließkommentar von PR #2.
 
 ## Milestone-Pull-Requests
 
