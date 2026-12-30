@@ -89,6 +89,33 @@ try {
         throw "Package validation failed: Fondslupe.Web.exe is missing."
     }
 
+    $cliDataDirectory = Join-Path $extractDir "cli-data"
+    New-Item -ItemType Directory -Path $cliDataDirectory -Force | Out-Null
+    $cliErrorPath = Join-Path $workDir "client-cli.stderr.log"
+    $createOutput = & $executablePath clients create --name smoke-agent --scopes update:control --data-directory $cliDataDirectory 2>$cliErrorPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged clients create command failed: $(Get-Content -LiteralPath $cliErrorPath -Raw -ErrorAction SilentlyContinue)"
+    }
+    $created = ($createOutput | Out-String) | ConvertFrom-Json
+    if ($null -eq $created.token -or -not $created.token.StartsWith("flup_")) {
+        throw "Packaged clients create did not return a one-time opaque token."
+    }
+
+    $listOutput = & $executablePath clients list --data-directory $cliDataDirectory 2>$cliErrorPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged clients list command failed: $(Get-Content -LiteralPath $cliErrorPath -Raw -ErrorAction SilentlyContinue)"
+    }
+    $listRaw = $listOutput | Out-String
+    $listed = $listRaw | ConvertFrom-Json
+    $matchingClients = @($listed | Where-Object { $_.name -eq "smoke-agent" -and @($_.scopes) -contains "update:control" })
+    if ($matchingClients.Count -eq 0) {
+        throw "Packaged clients list did not return the provisioned smoke client."
+    }
+    if ($listRaw.Contains($created.token) -or $listRaw.ToLowerInvariant().Contains("tokenhash")) {
+        throw "Packaged clients list exposed token material."
+    }
+    Write-Host "Packaged client CLI smoke verification passed."
+
     $dataDirectory = Join-Path $extractDir "smoke-data"
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
     [Environment]::SetEnvironmentVariable("Fondslupe__DataDirectory", $dataDirectory, "Process")

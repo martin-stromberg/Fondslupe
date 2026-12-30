@@ -4,6 +4,45 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 3: Einheitliche Client-Sicherheit, CLI-Provisionierung und Updatezugang
+
+### Neu
+
+- **Persistente maschinelle Clients:** SQLite-Migration für Clients, explizite Scopes,
+  optionale exakte IP-/CIDR-Regeln, Lebenszyklus (`active`/`revoked`/`deleted`),
+  Rotations- und Nutzungszeitpunkte sowie append-only Client-Auditdaten.
+- **Einmalige opake Tokens:** 256 Bit kryptografische Entropie, einmalige Klartextanzeige
+  ausschließlich bei `create`/`rotate`, SHA-256-Hashspeicherung und konstantzeitiger Vergleich.
+  Rotation, Sperrung und Löschung wirken bei der unmittelbar folgenden Anfrage.
+- **Lokale kopflose Client-Verwaltung:** Die Serveranwendung enthält die Unterbefehle
+  `clients create/list/set-scopes/set-ip-rules/revoke/rotate/delete`. Sie nutzt nur lokalen
+  Prozess-/Dateizugriff, öffnet keinen Netzwerklistener und erzeugt keine entfernte
+  Verwaltungs-API.
+- **Serverseitige Scope-Matrix ohne implizite Rechte:** `data:read`, `analysis:read`,
+  `update:control`, `operations:read`, `operations:control` und `admin` sind getrennte
+  Rechte; neue Endpunktgruppen bleiben für bestehende Clients gesperrt.
+- **Geschützte Update-HTTP-API:** `GET /api/update/status`, `POST /api/update/check`,
+  `POST /api/update/apply` und `GET /api/update/history` erfordern `update:control` und
+  delegieren ohne eigene Update-Logik an die Schritt-2-Orchestrierung. Die manuelle
+  Auslösung führt die kontinuierlich gesperrte Kette Prüfung → Download/Integritätsprüfung
+  → Pflichtbackup → Anwendung aus.
+- **MCP-Updatezugang:** Streamable-HTTP-Endpunkt `/mcp` mit exakt den Werkzeugen
+  `update.status`, `update.check`, `update.apply` und `update.history`, ohne zweite
+  Tokenwelt und ohne Datenanalyse-/Operations-Werkzeuge in diesem Schritt.
+- **Vollständige Client-Auditierung:** schreibende CLI-Verwaltung sowie erlaubte und abgelehnte HTTP-/MCP-Zugriffe
+  enthalten Oberfläche, logischen Endpunkt (bei MCP einschließlich Toolname), Client-Zuordnung,
+  Zeitpunkt, Ergebnis und Grund — niemals Token-Klartext.
+- **Paket-Smoke für die CLI:** Die Windows-/Linux-Paket-Smoke-Tests erzeugen und listen
+  einen Client aus dem ausgelieferten Paket und prüfen, dass Listen keine Tokenmaterialien
+  offenbaren.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Installation der ersten agentenfähigen Pre-Release-Version auf der bereitgestellten
+  Testinstanz, reale MCP-Registrierung beim Agenten sowie echte `update.status`/`update.check`-Antworten.
+- Echter Milestone-Update-Nachweis über MCP von einer bekannten installierten Vorversion
+  auf ein späteres echtes Pre-Release inklusive Backup-, Health- und Versionsnachweis.
+
 ## Unveröffentlicht — Schritt 2: Persistenz, Backup und Update-Orchestrierung
 
 ### Neu

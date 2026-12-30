@@ -15,6 +15,9 @@ public interface IUpdateOrchestration
     /// <summary>Applies a previously downloaded update after explicit downtime confirmation.</summary>
     Task<UpdateOperationResult> ApplyAsync(UpdateTriggerKind trigger, CancellationToken cancellationToken = default);
 
+    /// <summary>Runs the complete manually triggered check/download/apply chain as one continuously locked update run.</summary>
+    Task<UpdateOperationResult> RunManualAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Runs the complete automatic check/download/apply chain as one continuously locked update run.</summary>
     Task<UpdateOperationResult> RunAutomaticAsync(CancellationToken cancellationToken = default);
 

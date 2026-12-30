@@ -149,11 +149,18 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
         => ExecuteSerializedAsync(UpdateOperationKind.Apply, trigger, ct => _updater.InstallAsync(confirmDowntime: true, force: false, ct), cancellationToken);
 
     /// <inheritdoc />
-    public async Task<UpdateOperationResult> RunAutomaticAsync(CancellationToken cancellationToken = default)
+    public Task<UpdateOperationResult> RunManualAsync(CancellationToken cancellationToken = default)
+        => RunContinuousAsync(UpdateTriggerKind.Manual, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<UpdateOperationResult> RunAutomaticAsync(CancellationToken cancellationToken = default)
+        => RunContinuousAsync(UpdateTriggerKind.Automatic, cancellationToken);
+
+    private async Task<UpdateOperationResult> RunContinuousAsync(UpdateTriggerKind trigger, CancellationToken cancellationToken)
     {
         if (!await _operationGate.WaitAsync(0, cancellationToken))
         {
-            var rejected = CreateLockRejection(UpdateOperationKind.Check, UpdateTriggerKind.Automatic);
+            var rejected = CreateLockRejection(UpdateOperationKind.Check, trigger);
             _history.Record(rejected);
             return rejected;
         }
@@ -163,21 +170,21 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
             using var crossProcessOperationLock = await CrossProcessUpdateOperationLock.TryAcquireAsync(
                 _packageStore.RootDirectory,
                 UpdateOperationKind.Check,
-                UpdateTriggerKind.Automatic,
+                trigger,
                 cancellationToken);
             if (crossProcessOperationLock is null)
             {
                 var rejected = CreateLockRejection(
                     UpdateOperationKind.Check,
-                    UpdateTriggerKind.Automatic,
-                    "Another application process already holds the update operation lock; the automatic impulse was rejected instead of installing twice.");
+                    trigger,
+                    "Another application process already holds the update operation lock; the update impulse was rejected instead of installing twice.");
                 _history.Record(rejected);
                 return rejected;
             }
 
             var crossProcessRejection = await CreateCrossProcessLockRejectionIfNeededAsync(
                 UpdateOperationKind.Check,
-                UpdateTriggerKind.Automatic,
+                trigger,
                 cancellationToken);
             if (crossProcessRejection is not null)
             {
@@ -187,7 +194,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
 
             var check = await ExecuteOperationCoreAsync(
                 UpdateOperationKind.Check,
-                UpdateTriggerKind.Automatic,
+                trigger,
                 ct => _updater.CheckForUpdateAsync(ct),
                 cancellationToken);
             if (!string.Equals(check.State, "UpdateAvailable", StringComparison.Ordinal))
@@ -198,7 +205,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
             await RunAutomaticStepTransitionAsync(UpdateOperationKind.Download, cancellationToken);
             var download = await ExecuteOperationCoreAsync(
                 UpdateOperationKind.Download,
-                UpdateTriggerKind.Automatic,
+                trigger,
                 ct => _updater.DownloadAsync(ct),
                 cancellationToken);
             if (!string.Equals(download.State, "ReadyToInstall", StringComparison.Ordinal))
@@ -209,7 +216,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
             await RunAutomaticStepTransitionAsync(UpdateOperationKind.Apply, cancellationToken);
             return await ExecuteOperationCoreAsync(
                 UpdateOperationKind.Apply,
-                UpdateTriggerKind.Automatic,
+                trigger,
                 ct => _updater.InstallAsync(confirmDowntime: true, force: false, ct),
                 cancellationToken);
         }

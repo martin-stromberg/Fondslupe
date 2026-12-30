@@ -9,7 +9,9 @@ public static class UpdateWorkspace
         try
         {
             Directory.CreateDirectory(workspaceDirectory);
-            var probe = Path.Combine(workspaceDirectory, ".write-probe");
+            // Unique probe names avoid false writability failures when independent application
+            // instances start concurrently; the probe proves directory writability only and is not a lock.
+            var probe = Path.Combine(workspaceDirectory, ".write-probe-" + Guid.NewGuid().ToString("N"));
             File.WriteAllText(probe, "probe");
             File.Delete(probe);
         }

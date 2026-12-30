@@ -11,7 +11,7 @@ Webservice für den Blick ins Innere von Fonds und ETFs: Zu einer ISIN liefert d
 
 ## Aktueller Stand
 
-**Schritt 2 — Persistenz und Update-Orchestrierung:** Die Anwendung startet ohne vorkonfigurierte Secrets, initialisiert/migriert ihre SQLite-Betriebsdatenhaltung idempotent und beantwortet `/health` ohne Authentifizierung. Sie besitzt zusätzlich eine integritätsgesicherte Backup-/Restore-Kette, eine gekapselte msTools.Updater-Orchestrierung gegen die GitHub-Releases dieses Repositorys sowie einen installationslokal konfigurierbaren automatischen Update-Impuls ohne ungeschützte öffentliche Update-API. Fachliche ISIN-Abfragen, Adapter, einheitliche Client-Sicherheit und die Verwaltungsoberfläche folgen in späteren Schritten.
+**Schritt 3 — Einheitliche Client-Sicherheit und geschützter Updatezugang:** Die Anwendung startet ohne vorkonfigurierte Secrets, initialisiert/migriert ihre SQLite-Betriebsdatenhaltung idempotent und beantwortet `/health` ohne Authentifizierung. Sie besitzt eine integritätsgesicherte Backup-/Restore-Kette und eine gekapselte msTools.Updater-Orchestrierung gegen die GitHub-Releases dieses Repositorys. Maschinelle Clients werden kopflos und ausschließlich lokal über die Serveranwendung provisioniert; Tokens werden einmalig angezeigt, nur als Hash gespeichert und für HTTP wie MCP gemeinsam mit Scopes, optionalen IP-Regeln, sofortiger Rotation/Sperrung und vollständigem Audit geprüft. Die Update-Steuerung ist als geschützte HTTP-API unter `/api/update` und als MCP-Streamable-HTTP-Endpunkt `/mcp` mit den Werkzeugen `update.status`, `update.check`, `update.apply` und `update.history` verfügbar. Fachliche ISIN-Abfragen, Adapter, Daten-/Operations-Endpunkte und die Verwaltungsoberfläche folgen in späteren Schritten.
 
 ## Bauen und Testen
 
@@ -34,7 +34,7 @@ curl http://127.0.0.1:5080/health
 
 ## Installation und Betrieb
 
-Siehe [docs/installation/installation.md](docs/installation/installation.md) — Windows/IIS und Linux/systemd, Paketformat, Update-/Rückkehrweg, Watchdog, Loopback-Härtung. Installationen erfolgen ausschließlich aus versionierten Paketen über das mitgelieferte Installations-/Update-Skript, niemals aus ad-hoc kopierten Build-Ausgaben.
+Siehe [docs/installation/installation.md](docs/installation/installation.md) — Windows/IIS und Linux/systemd, Paketformat, Update-/Rückkehrweg, Watchdog, Loopback-Härtung sowie maschinelle Client-Provisionierung, geschützte Update-API und MCP-Registrierung. Eine kompakte Betreiberübersicht liegt in [docs/help/client-update-zugang.md](docs/help/client-update-zugang.md). Installationen erfolgen ausschließlich aus versionierten Paketen über das mitgelieferte Installations-/Update-Skript, niemals aus ad-hoc kopierten Build-Ausgaben.
 
 ## Entwicklung
 

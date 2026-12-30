@@ -1,0 +1,109 @@
+# Testergebnisse — Schritt 3
+
+## unbewiesen
+
+- AK 3.15 und AK 3.16 bleiben externe Testinstanz-/Pre-Release-Nachweise und wurden hier nicht als lokale Abnahme behauptet.
+- Der lokale Security-E2E führt keine echte Selbstersetzung des laufenden Prozesses aus. Die Installer-/Hostterminierungsgrenze ist absichtlich inert; die reale Update-Releaseprüfung, Hash-/Größenvalidierung und der Download laufen über die reale msTools-Orchestrierung. Rollback- und Skriptsemantik sind weiterhin durch Schritt-2-Tests gedeckt.
+
+## kaputt
+
+Keine fehlgeschlagenen Tests im finalen lokalen Endstand.
+
+## unbekannt
+
+Keine offenen Testfragen.
+
+## Ausführungsnachweise im finalen lokalen Endstand
+
+| Nachweis | Ausgeführter Befehl / Prüfung | Ergebnis |
+|----------|-------------------------------|----------|
+| Vollständige .NET-Testsuite | `dotnet test Fondslupe.slnx --configuration Release --no-restore` | Exit 0; **Fehler 0, erfolgreich 114, übersprungen 0, gesamt 114** |
+| Node-Release-Tooling | `npm run test:release` | Exit 0; **tests 22, pass 22, fail 0** |
+| Format-Normalisierung und Verifikation | `dotnet format Fondslupe.slnx --no-restore`, danach `dotnet format Fondslupe.slnx --verify-no-changes --no-restore` | Exit 0, keine Formatänderungen offen |
+| Paketsicherheitsprüfung | `dotnet list package --vulnerable` im Lauf des Schrittes | Keine anfälligen Pakete gemeldet |
+| Windows-Package-Smoke-Syntax | PowerShell-Parserprüfung für `scripts/Test-WindowsPackageSmoke.ps1` | Keine Syntaxfehler |
+| Linux-Package-Smoke-Syntax | `bash -n scripts/test-linux-package-smoke.sh` | Exit 0 |
+
+Die endgültigen PR-Checks sind zusätzlich am Draft-PR zu beobachten und ersetzen nicht diese lokale Abnahme.
+
+## Neue/erweiterte Testbereiche
+
+| Bereich | Zentrale Tests | Bewertung |
+|---------|----------------|-----------|
+| Token- und Clientpersistenz | `ClientSecurityStoreTests.TokenGeneration_UsesOpaqueHighEntropyTokens_AndStoresOnlySha256HashShape`, `CreateClient_PersistsHashOnly_AndAuditNeverContainsPlaintextToken` | Bestanden |
+| Authentifizierung/Scopes | `Authenticate_AllowsExactScope_AndUpdatesLastUsedAtomicallyWithAudit`, `Authenticate_RejectsMissingMalformedWrongAndWrongScope_WithDistinctAuditSemantics`, `ScopeMatrix_AdminAndOperationsScopesDoNotImplyUpdateControlOrEachOther` | Bestanden |
+| Sofortwirkung und Races | `RotationRevokeAndDelete_AreEffectiveAtTheImmediatelyFollowingRequest`, `ManipulatedStoredHashAndRotationNearParallelRequests_NeverKeepOldTokenValidAfterCommit` | Bestanden |
+| IP-Regeln | `IpRules_SupportExactAndCidrRules_AndChangesApplyWithoutRotation`, `UpdateApi_EnforcesIpRulesAgainstImmediateRemoteIp_AndRuleChangesWorkWithoutRotation` | Bestanden |
+| Eingabevalidierung/negative Provisionierung | `Provisioning_RejectsUnknownScopesInvalidIpRulesAndDuplicateNamesWithoutPartialWrites` inklusive Tokenform-/Steuerzeichenverbot für Clientnamen | Bestanden |
+| CLI-Lebenszyklus | `CreateListSetScopesRevokeRotateAndDelete_UseLocalDatabaseWithoutNetworkSurface` | Bestanden |
+| CLI-Fehler und Nebenwirkungsfreiheit | `InvalidCommandsAndUnknownScopes_ReturnOperatorErrorWithoutTokenOutput` inklusive unbekanntem Top-Level-Kommando und falscher Optionsgruppe ohne Datenverzeichnis-Erzeugung | Bestanden |
+| Einmalige Tokenanzeige | `ProvisionedTokenAppearsExactlyOnceAcrossOneTimeCliOutput_AndNeverInPersistentAudit` | Bestanden |
+| Migration | `Migration0003_CreatesClientSecurityTablesAndKeepsMigrationIdempotent` | Bestanden |
+| HTTP-Schutz | `ProtectedUpdateApiTests.UpdateApi_EnforcesTokenScopeRevocationAndRotationUniformly`, `UpdateApi_RejectsClientWithoutUpdateScope_AndAdminDoesNotImplyUpdateControl` | Bestanden |
+| HTTP-Updateabbildung | `UpdateApi_StatusCheckApplyAndHistory_MapToOrchestrationWithoutOwningUpdateLogic` | Bestanden |
+| Parallele HTTP-Auslösung | `ParallelHttpUpdateTriggers_UseExistingSingleExecutionLock` | Bestanden |
+| MCP-Schutz vor Dispatch | `McpEndpoint_RequiresSameBearerTokenAndUpdateScopeBeforeProtocolDispatch` inklusive widerrufenem Client, case-insensitivem `/MCP`-Pfad und tokenförmigem Angreifer-Werkzeugnamen ohne Audit-Injektion | Bestanden |
+| MCP-Toolshape | `McpEndpoint_ListsExactlyTheFourUpdateTools_AndNoDataOrOperationsTools` | Bestanden |
+| MCP-Updateabbildung | `McpTools_StatusCheckApplyAndHistory_DelegateToSameOrchestrationAsHttp` inklusive structured content und string-serialisierter Trigger-/Operations-Enums | Bestanden |
+| Beschädigte Release-Antwort über MCP | `McpCheck_WhenReleaseSourceAnswerIsCorrupt_ReturnsStableUpdateFailureWithoutSecurityBypass` | Bestanden |
+| Parallele HTTP-/MCP-Auslösung | `ParallelHttpAndMcpUpdateTriggers_UseSingleContinuousUpdateExecution` | Bestanden |
+| Realistischer CLI-geführter E2E | `CliProvisionedClient_DrivesHttpAndMcpUpdateFlow_WithConsistentAuditAndNoPlaintextToken` | Bestanden |
+| Offline-Release-Vertrag | `LocalReleaseSourceContractTests` mit gemeinsamer `OfflineReleaseFixture` | Bestanden |
+
+## Realistischer lokaler End-to-End-Pfad
+
+Der E2E-Test `CliProvisionedClient_DrivesHttpAndMcpUpdateFlow_WithConsistentAuditAndNoPlaintextToken` führt die folgenden Schritte in einem einzigen Szenario aus:
+
+1. Ein Operator erzeugt über die echte CLI einen Client mit `update:control`.
+2. Der Klartexttoken wird aus der ersten CLI-JSON-Antwort gelesen.
+3. HTTP `GET /api/update/status` und MCP `tools/call update.status` werden mit demselben Token ausgeführt; beide akzeptieren denselben Scope.
+4. MCP `tools/list` liefert genau die vier vorgesehenen Update-Werkzeuge.
+5. HTTP `POST /api/update/check` und MCP `update.check` verwenden die reale msTools-Orchestrierung gegen ein lokales gültiges Offline-Release-Fixture; die Paketintegrität wird von der realen Bibliothekskette geprüft und das Paket heruntergeladen.
+6. MCP `update.apply` löst die kontinuierliche manuelle Apply-Kette aus. Die Hostterminierung bleibt testseitig inert; der produktive Installer wird nicht ausgeführt; eine Grenzmarkierung am erwarteten Skriptpfad beweist das Erreichen der Installer-Naht.
+7. HTTP `GET /api/update/history` und MCP `update.history` liefern konsistente maschinell lesbare History.
+8. Alle `client_audit_events`-Zeilen werden serialisiert. Sie enthalten ausschließlich finale `allowed`/`denied`-Ergebnisse; weder das ursprüngliche noch das rotierte Klartexttoken darf darin vorkommen.
+9. Rotation invalidiert das alte Token sofort bei der nächsten HTTP-Anfrage.
+
+Zusätzlich zeigen die parallelen HTTP-/MCP-Tests, dass zwei simultane Auslöser nicht zwei unabhängige Updateausführungen erzeugen. Der Erfolgsfall bleibt eine kontinuierliche Ausführung; der zweite Einstieg erhält die kontrollierte Konflikt-/Lock-Antwort.
+
+## Betriebs- und Fehler-Injektionen aus der Anforderung
+
+| Injektion / Grenze | Nachweis | Ergebnis |
+|--------------------|----------|----------|
+| Falscher Token | Store-, HTTP- und MCP-Authentifizierungstests | Bestanden |
+| Manipulierter persistenter Hash | `ManipulatedStoredHashAndRotationNearParallelRequests_NeverKeepOldTokenValidAfterCommit` | Bestanden |
+| Altes Token nach Rotation | Store-, HTTP- und E2E-Rotationstests | Bestanden |
+| Sperrung/Widerruf zwischen zwei Anfragen | `RotationRevokeAndDelete_AreEffectiveAtTheImmediatelyFollowingRequest`, `UpdateApi_EnforcesTokenScopeRevocationAndRotationUniformly` | Bestanden |
+| Nicht erlaubte oder fehlende IP | CIDR-/Exact-Match-Tests und negative HTTP-Tests | Bestanden |
+| Unbekannter Scope | CLI- und Store-Provisionierungstests | Bestanden |
+| Rotationsnahe Parallelanfragen | `ManipulatedStoredHashAndRotationNearParallelRequests_NeverKeepOldTokenValidAfterCommit` | Bestanden |
+| Parallele HTTP-/MCP-Updates | `ParallelHttpAndMcpUpdateTriggers_UseSingleContinuousUpdateExecution` | Bestanden |
+| Fehlendes `update:control` | HTTP-/MCP-Negativtests, Admin-impliziert-nichts-Test | Bestanden |
+| Beschädigte Release-Antwort während MCP-Prüfung | `McpCheck_WhenReleaseSourceAnswerIsCorrupt_ReturnsStableUpdateFailureWithoutSecurityBypass` plus Offline-Fixture-Mutationsvertragstests | Bestanden |
+| Prozessabbruch vor Installation | Weiterhin Schritt-2-Nachweis `AbortedOperationBeforeInstallation_LeavesExplainedHistoryRatherThanHalfInstalledState`; keine Regression durch Schritt 3 | Bestanden |
+| Tokenförmige Audit-Injektion über MCP-Toolnamen | Negative Assertion in `McpEndpoint_RequiresSameBearerTokenAndUpdateScopeBeforeProtocolDispatch` | Bestanden |
+| Tokenförmiger Clientname | `Provisioning_RejectsUnknownScopesInvalidIpRulesAndDuplicateNamesWithoutPartialWrites` | Bestanden |
+| Ungültiges CLI-Kommando vor Datenbankartefakten | `InvalidCommandsAndUnknownScopes_ReturnOperatorErrorWithoutTokenOutput` | Bestanden |
+
+## Package-Smoke-Erweiterungen
+
+Die Skripte `scripts/Test-WindowsPackageSmoke.ps1` und `scripts/test-linux-package-smoke.sh` enthalten jetzt zusätzlich zur bisherigen Paketprüfung:
+
+- Aufruf des verpackten `Fondslupe.Web`-Binaries im CLI-Modus;
+- `clients create` mit `update:control` gegen ein temporäres Datenverzeichnis;
+- `clients list` und Prüfung, dass der einmalig ausgegebene Klartexttoken nicht in der Listenausgabe erscheint;
+
+Die verbindliche Ausführung dieser plattformspezifischen Paketproben erfolgt in den CI-Checks. Lokal wurden beide Skripte syntaxgeprüft.
+
+## Sichtprüfung von Abnahme-Screenshots
+
+**Status:** Nicht erforderlich.
+
+Begründung: Schritt 3 führt keine grafische UI ein. Die Abnahme betrifft CLI, HTTP-API, MCP, SQLite und Paketverhalten.
+
+## Externe Restnachweise
+
+- AK 3.15: Testinstanz mit installierter freigegebener Version, provisioniertem Agenten-Client, realer MCP-Registrierung und echten `update.status`/`update.check`-Antworten.
+- AK 3.16: Update zwischen zwei echten aufeinanderfolgenden Pre-Releases über MCP einschließlich Backup, kontrolliertem Neustart, Health-/Versionsnachweis und erhaltener Konfiguration/Clients/Auditdaten.
+
+Beide Punkte sind im projektweiten `pending-verification.md` registriert und dürfen nicht als lokal abgeschlossen behauptet werden.

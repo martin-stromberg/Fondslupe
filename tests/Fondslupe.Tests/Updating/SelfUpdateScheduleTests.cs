@@ -190,21 +190,27 @@ public sealed class SelfUpdateScheduleTests : TempDirectoryTest
             return Task.FromResult(Record(UpdateOperationKind.Apply, trigger, _failureOperation == UpdateOperationKind.Apply ? "Failed" : "Success"));
         }
 
-        public async Task<UpdateOperationResult> RunAutomaticAsync(CancellationToken cancellationToken = default)
+        public Task<UpdateOperationResult> RunManualAsync(CancellationToken cancellationToken = default)
+            => RunContinuousAsync(UpdateTriggerKind.Manual, cancellationToken);
+
+        public Task<UpdateOperationResult> RunAutomaticAsync(CancellationToken cancellationToken = default)
+            => RunContinuousAsync(UpdateTriggerKind.Automatic, cancellationToken);
+
+        private async Task<UpdateOperationResult> RunContinuousAsync(UpdateTriggerKind trigger, CancellationToken cancellationToken)
         {
-            var check = await CheckAsync(UpdateTriggerKind.Automatic, cancellationToken);
+            var check = await CheckAsync(trigger, cancellationToken);
             if (check.State != "UpdateAvailable")
             {
                 return check;
             }
 
-            var download = await DownloadAsync(UpdateTriggerKind.Automatic, cancellationToken);
+            var download = await DownloadAsync(trigger, cancellationToken);
             if (download.State != "ReadyToInstall")
             {
                 return download;
             }
 
-            return await ApplyAsync(UpdateTriggerKind.Automatic, cancellationToken);
+            return await ApplyAsync(trigger, cancellationToken);
         }
 
         public Task<UpdateOperationResult> ResetLockAsync(UpdateTriggerKind trigger, CancellationToken cancellationToken = default)

@@ -1,7 +1,15 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Fondslupe.Web.Components;
 using Fondslupe.Web.Infrastructure;
+using Fondslupe.Web.Security;
 using Fondslupe.Web.Updating;
 using msTools.Updater;
+
+if (ClientCommandLineRunner.IsClientCommand(args))
+{
+    return await ClientCommandLineRunner.RunAsync(args, Console.Out, Console.Error);
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,9 +18,14 @@ var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirecto
 UpdateConfiguration.ValidateSelfUpdatePaths(updateSettings, builder.Configuration, dataDirectory, builder.Environment.ContentRootPath);
 UpdateWorkspace.EnsureWritable(updateSettings.WorkspaceDirectory);
 
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+});
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddSingleton<DatabaseInitializer>();
+builder.Services.AddSingleton<ClientSecurityStore>();
 builder.Services.AddSingleton<DatabaseBackupService>();
 builder.Services.AddSingleton<UpdateHistoryStore>();
 builder.Services.AddSingleton<UpdateInstallationReconciler>();
@@ -38,6 +51,14 @@ builder.UseAutoUpdate(cfg =>
 // a full application-directory backup plus health-checked rollback, which msTools 0.11.0-rc.8 does not generate.
 builder.Services.AddSingleton<IAutoUpdateScriptGenerator, RollbackAwareUpdateScriptGenerator>();
 builder.Services.AddSingleton<IUpdateOrchestration, UpdateOrchestrationService>();
+var mcpSerializerOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+{
+    TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+};
+mcpSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+builder.Services.AddMcpServer()
+    .WithHttpTransport()
+    .WithTools<FondslupeUpdateMcpTools>(mcpSerializerOptions);
 
 var bindAddresses = NetworkBinding.ResolveBindAddresses(builder.Configuration);
 if (!NetworkBinding.IsRunningUnderIIS())
@@ -85,13 +106,37 @@ app.MapGet("/health", (DatabaseInitializer database, IWebHostEnvironment environ
     return databaseOk ? Results.Ok(payload) : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
 });
 
+// The MCP transport deliberately has no credential model of its own. This terminal pre-dispatch
+// guard applies exactly the same client token, scope, IP, revocation and audit semantics as HTTP.
+app.Use(async (context, next) =>
+{
+    // Endpoint routing is case-insensitive; the fail-closed guard must use the same matching semantics
+    // or an uppercase /MCP spelling would bypass authentication while still reaching MapMcp below.
+    if (context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
+    {
+        var clients = context.RequestServices.GetRequiredService<ClientSecurityStore>();
+        var auditEndpoint = await McpAuditEndpointResolver.ResolveAsync(context, context.RequestAborted);
+        if (ClientAccessEvaluator.Evaluate(context, clients, ClientScopes.UpdateControl, auditEndpoint, "mcp") is { } denied)
+        {
+            await denied.ExecuteAsync(context);
+            return;
+        }
+    }
+
+    await next();
+});
+
+app.MapFondslupeUpdateApi();
+app.MapMcp("/mcp");
+
 app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-app.Run();
+await app.RunAsync();
+return 0;
 
 /// <summary>Entry point class, exposed for WebApplicationFactory-based host tests.</summary>
 public partial class Program;

@@ -102,6 +102,100 @@ und keine echten Release-Nachweise. In den realen Release-Workflows werden die
 Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
 `releaseNotes` eingebettet.
 
+## Maschinelle Clients, geschützte Update-API und MCP (Schritt 3)
+
+### Kopflose Client-Provisionierung
+
+Maschinelle Clients sind von Benutzern getrennte Betriebsobjekte. Sie werden ausschließlich
+lokal auf der Zielmaschine über die im Paket enthaltene Serveranwendung verwaltet; es gibt
+keine öffentliche oder entfernt erreichbare Client-Verwaltungs-API. Das Kommando öffnet
+keinen Netzwerklistener und verwendet denselben SQLite-Sicherheitskern wie HTTP und MCP.
+
+```sh
+# Linux-Platzhalter: im entpackten/installierten Anwendungsverzeichnis
+./Fondslupe.Web clients create --name <client-name> --scopes update:control --data-directory <datenverzeichnis>
+
+# Windows-Platzhalter
+.\Fondslupe.Web.exe clients create --name <client-name> --scopes update:control --data-directory <datenverzeichnis>
+```
+
+Weitere Unterbefehle:
+
+```sh
+Fondslupe.Web clients list --data-directory <datenverzeichnis>
+Fondslupe.Web clients set-scopes --name <client-name> --add <scope[,scope]> --remove <scope[,scope]> --data-directory <datenverzeichnis>
+Fondslupe.Web clients set-ip-rules --name <client-name> --add <ip-oder-cidr> --remove <ip-oder-cidr> --data-directory <datenverzeichnis>
+Fondslupe.Web clients revoke --name <client-name> --data-directory <datenverzeichnis>
+Fondslupe.Web clients rotate --name <client-name> --data-directory <datenverzeichnis>
+Fondslupe.Web clients delete --name <client-name> --data-directory <datenverzeichnis>
+```
+
+Verbindliche Sicherheitsregeln:
+
+- `create` und `rotate` zeigen das opake Token genau einmal im Klartext in der
+  Kommandozeilenausgabe. Es besitzt 256 Bit kryptografisches Zufallsmaterial und wird
+  serverseitig ausschließlich als SHA-256-Hash gespeichert.
+- `list` und alle späteren Antworten zeigen weder Token noch Token-Hash. Rotation
+  invalidiert das vorherige Token sofort; `revoke` und `delete` wirken ab der nächsten
+  Anfrage. `delete` ist ein nicht mehr authentifizierbarer Tombstone und entfernt die
+  Audit-Historie nicht.
+- Ohne `--scopes` ist ein neuer Client vollständig gesperrt. Kein Scope impliziert einen
+  anderen; `admin` erlaubt insbesondere keine Update-Steuerung.
+- Optionale IP-Regeln sind exakte IPs oder CIDR-Bereiche und werden gegen die unmittelbar
+  beobachtete Gegenstelle geprüft. Bei Reverse-Proxy-Betrieb ist das die Proxy-Adresse;
+  eine Forwarded-IP-Auswertung ist bewusst nicht Teil dieses Schrittes. Regeländerungen
+  wirken ohne Token-Rotation bei der nächsten Anfrage.
+- Provisionierung, Scope-/IP-Änderungen, Sperrung, Rotation, Löschung sowie erlaubte und
+  abgelehnte HTTP-/MCP-Zugriffe werden mit UTC-Zeitpunkt, Oberfläche, Endpunkt,
+  Client-Zuordnung (soweit eindeutig), Ergebnis und Grund auditiert — niemals mit
+  Token-Klartext.
+
+Die serverseitige Scope-Matrix ist:
+
+| Scope | Bedeutung |
+|---|---|
+| `data:read` | künftige lesende Bestands-/Fondsstatus-Endpunkte |
+| `analysis:read` | künftige Snapshot-Historie, Änderungen und Datenanalysen |
+| `update:control` | Update-Status, Release-Prüfung, Update-Auslösung und Verlauf über HTTP/MCP |
+| `operations:read` | künftige lesende Betriebs-/Adapter-Gesundheitsdaten |
+| `operations:control` | künftige ausdrücklich einzeln freigegebene schreibende Betriebsaktionen |
+| `admin` | künftige maschinelle Verwaltungs-Endpunkte; keine impliziten Fach- oder Update-Rechte |
+
+### Geschützte Update-HTTP-API
+
+Alle folgenden Endpunkte erfordern `Authorization: Bearer <token>` eines aktiven Clients
+mit `update:control` und erlaubter unmittelbarer IP:
+
+- `GET /api/update/status` — aktueller maschinell lesbarer Updatezustand,
+- `POST /api/update/check` — Release-Prüfung ohne Download,
+- `POST /api/update/apply` mit JSON `{ "confirmDowntime": true }` — kontinuierlich
+  gesperrte manuelle Kette Release-Prüfung → Download/Integritätsprüfung → Pflichtbackup
+  → Anwendung,
+- `GET /api/update/history?limit=1..200` — neuester Update-Verlauf zuerst.
+
+Fehlende, unbekannte, gesperrte oder gelöschte Tokens erzeugen `401`; fehlende Scopes
+und IP-Verletzungen erzeugen `403`. Update-Fachfehler und Lockablehnungen bleiben im
+maschinell lesbaren Ergebnis der Schritt-2-Orchestrierung sichtbar. Die Endpunkte
+implementieren keine eigene Update-Logik.
+
+### MCP-Updatezugang
+
+Die Anwendung stellt einen MCP-Server über Streamable HTTP unter `/mcp` bereit. Der
+Transport verwendet exakt dasselbe Bearer-Token, denselben `update:control`-Scope,
+dieselben IP-Regeln, Sperr-/Rotationssemantik und Auditinfrastruktur wie die HTTP-API;
+es existiert keine zweite Tokenwelt. Registriert werden genau diese Werkzeuge:
+
+- `update.status`,
+- `update.check`,
+- `update.apply` mit erforderlichem Argument `confirmDowntime: true`,
+- `update.history` mit optionalem Argument `limit`.
+
+Datenanalyse- und Operations-Werkzeuge existieren in diesem Schritt nicht. Für die
+Registrierung beim aufrufenden Agenten wird die abstrakte HTTPS-/HTTP-Adresse der
+Anwendung mit Pfad `/mcp` sowie das einmalig provisionierte Bearer-Token in der
+jeweiligen Agentenkonfiguration hinterlegt; das konkrete Konfigurationsformat ist
+agentenspezifisch und nicht Teil dieses Repositories.
+
 ## Persistenz, Backup und Update-Orchestrierung (Schritt 2)
 
 ### Betreiberkonfiguration

@@ -1,0 +1,183 @@
+using Fondslupe.Tests.Updating;
+using Fondslupe.Web.Security;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using msTools.Updater;
+
+namespace Fondslupe.Tests.Security;
+
+internal sealed class UpdateApiTestHost : IDisposable
+{
+    private readonly string _tempRoot;
+
+    private UpdateApiTestHost(WebApplicationFactory<Program> factory, FakeUpdater updater, string tempRoot)
+    {
+        _tempRoot = tempRoot;
+        Factory = factory;
+        Updater = updater;
+        // Materialize the host before resolving scoped-independent singleton services.
+        using var probe = factory.CreateClient();
+        Clients = factory.Services.GetRequiredService<ClientSecurityStore>();
+    }
+
+    public WebApplicationFactory<Program> Factory { get; }
+    public ClientSecurityStore Clients { get; }
+    public FakeUpdater Updater { get; }
+    public string DataDirectory => Path.Combine(_tempRoot, "data");
+    public string WorkspaceDirectory => Path.Combine(_tempRoot, "update-workspace");
+
+    public static UpdateApiTestHost Create(Action<FakeUpdater>? configureUpdater = null, bool useFixtureReleaseSource = false)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "fondslupe-update-api-tests", Guid.NewGuid().ToString("N"));
+        var updater = new FakeUpdater();
+        configureUpdater?.Invoke(updater);
+        // Isolation is configuration-local. Deliberately no process-global environment mutation:
+        // xUnit runs unrelated test collections concurrently, and global variables would make hosts race.
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) =>
+            {
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Fondslupe:DataDirectory"] = Path.Combine(tempRoot, "data"),
+                    ["Fondslupe:BackupDirectory"] = Path.Combine(tempRoot, "backups"),
+                    ["Fondslupe:Update:WorkspaceDirectory"] = Path.Combine(tempRoot, "update-workspace"),
+                });
+            });
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IAutoUpdateOrchestrator>();
+                if (useFixtureReleaseSource)
+                {
+                    // Exercise the real msTools release-check/download validation path against the offline
+                    // update.json fixture. Only the final process-boundary installer is inert: it writes a real
+                    // boundary marker at the script path and records Start without replacing or terminating the test application.
+                    var fixture = OfflineReleaseFixture.Create(Path.Combine(tempRoot, "fixture-release"));
+                    var workspace = Path.Combine(tempRoot, "update-workspace");
+                    var options = new AutoUpdateOptions
+                    {
+                        DownloadPath = workspace,
+                        Source = new OfflineFixtureReleaseSource(fixture, new AutoUpdatePlatformResolver()),
+                        AllowPrereleaseUpdates = true,
+                        HealthTimeoutSeconds = 600,
+                    };
+                    var packageStore = new FileSystemAutoUpdatePackageStore(new FixtureEnvironment(Path.Combine(tempRoot, "application")), options, TimeProvider.System);
+                    var statusService = new AutoUpdateStatusService(new FileSystemAutoUpdateStateStore(packageStore), new FixtureInstalledVersionProvider());
+                    var orchestrator = new AutoUpdateOrchestrator(
+                        options,
+                        new AutoUpdateEvents(),
+                        statusService,
+                        packageStore,
+                        new AutoUpdatePackageValidator(),
+                        new FixtureInstalledVersionProvider(),
+                        new ScriptRecordingInstaller(),
+                        new InertHostTerminator(),
+                        TimeProvider.System);
+                    services.RemoveAll<IAutoUpdatePackageStore>();
+                    services.RemoveAll<AutoUpdateStatusService>();
+                    services.AddSingleton<IAutoUpdatePackageStore>(packageStore);
+                    services.AddSingleton(statusService);
+                    services.AddSingleton<IAutoUpdateOrchestrator>(orchestrator);
+                }
+                else
+                {
+                    services.AddSingleton<IAutoUpdateOrchestrator>(updater);
+                }
+            });
+        });
+        return new UpdateApiTestHost(factory, updater, tempRoot);
+    }
+
+    public void Dispose()
+    {
+        Factory.Dispose();
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+            {
+                Directory.Delete(_tempRoot, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
+internal sealed class FakeUpdater : IAutoUpdateOrchestrator
+{
+    public int CheckCalls { get; private set; }
+    public int DownloadCalls { get; private set; }
+    public int InstallCalls { get; private set; }
+    public Func<CancellationToken, Task<AutoUpdateResult>>? InstallHandler { get; set; }
+    public Func<AutoUpdateResult>? CheckResultFactory { get; set; }
+
+    public Task<AutoUpdateResult> RunUpdateAsync(CancellationToken ct)
+        => Task.FromResult(new AutoUpdateResult(AutoUpdateOutcome.Success, AutoUpdateState.Success, AutoUpdateResultCode.Success, "run", null));
+
+    public Task<AutoUpdateResult> CheckForUpdateAsync(CancellationToken ct)
+    {
+        CheckCalls++;
+        return Task.FromResult(CheckResultFactory?.Invoke() ?? new AutoUpdateResult(AutoUpdateOutcome.Success, AutoUpdateState.UpdateAvailable, AutoUpdateResultCode.UpdateAvailable, "update", null));
+    }
+
+    public Task<AutoUpdateResult> DownloadAsync(CancellationToken ct)
+    {
+        DownloadCalls++;
+        return Task.FromResult(new AutoUpdateResult(AutoUpdateOutcome.Success, AutoUpdateState.ReadyToInstall, AutoUpdateResultCode.ReadyToInstall, "ready", null));
+    }
+
+    public Task<AutoUpdateResult> InstallAsync(bool confirmDowntime, bool force, CancellationToken ct)
+    {
+        InstallCalls++;
+        Assert.True(confirmDowntime);
+        Assert.False(force);
+        return InstallHandler?.Invoke(ct) ?? Task.FromResult(new AutoUpdateResult(AutoUpdateOutcome.Success, AutoUpdateState.Installing, AutoUpdateResultCode.InstallationStarted, "installing", null));
+    }
+
+    public Task<AutoUpdateStatusSnapshot> GetStatusAsync(CancellationToken ct)
+        => Task.FromResult(AutoUpdateStatusSnapshot.Idle("1.0.0"));
+
+    public void Dispose()
+    {
+    }
+}
+
+internal sealed class ScriptRecordingInstaller : IAutoUpdateInstaller
+{
+    public async Task<string> PrepareAsync(AutoUpdatePackageDescriptor package, string zipPath, CancellationToken ct = default)
+    {
+        var scriptPath = zipPath + ".install-script";
+        await File.WriteAllTextAsync(scriptPath, "offline fixture installer boundary reached", ct);
+        return scriptPath;
+    }
+
+    public void Start(string scriptPath)
+    {
+        // Deliberately inert: the security E2E proves the continuously locked chain up to the process boundary
+        // without replacing or terminating the test host.
+    }
+}
+
+internal sealed class InertHostTerminator : IAutoUpdateHostTerminator
+{
+    public void StopApplication()
+    {
+    }
+}
+
+internal sealed class FixtureInstalledVersionProvider : IInstalledVersionProvider
+{
+    public Task<InstalledReleaseInfo> GetAsync(CancellationToken ct = default)
+        => Task.FromResult(new InstalledReleaseInfo("1.0.0", null, null, null, null));
+}
+
+internal sealed class FixtureEnvironment(string applicationDirectory) : IAutoUpdateEnvironment
+{
+    public string ApplicationDirectory { get; } = applicationDirectory;
+}
