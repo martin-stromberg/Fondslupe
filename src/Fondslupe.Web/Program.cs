@@ -7,6 +7,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 var dataDirectory = FondslupePaths.ResolveDataDirectory(builder.Configuration, builder.Environment.ContentRootPath);
 var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirectory);
+UpdateConfiguration.ValidateSelfUpdatePaths(updateSettings, builder.Configuration, dataDirectory, builder.Environment.ContentRootPath);
 UpdateWorkspace.EnsureWritable(updateSettings.WorkspaceDirectory);
 
 builder.Services.AddRazorComponents()
@@ -31,6 +32,10 @@ builder.UseAutoUpdate(cfg =>
         cfg.EnablePrereleaseUpdates();
     }
 });
+// Replace only the installation-script seam of msTools. Release discovery, download validation,
+// package-store locking and status reconciliation remain library responsibilities. Fondslupe requires
+// a full application-directory backup plus health-checked rollback, which msTools 0.11.0-rc.8 does not generate.
+builder.Services.AddSingleton<IAutoUpdateScriptGenerator, RollbackAwareUpdateScriptGenerator>();
 builder.Services.AddSingleton<IUpdateOrchestration, UpdateOrchestrationService>();
 
 var bindAddresses = NetworkBinding.ResolveBindAddresses(builder.Configuration);

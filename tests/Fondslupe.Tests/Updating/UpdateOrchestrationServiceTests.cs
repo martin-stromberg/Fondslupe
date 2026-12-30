@@ -6,7 +6,7 @@ namespace Fondslupe.Tests.Updating;
 
 public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
 {
-    private (UpdateOrchestrationService Service, FakeUpdater Updater, UpdateHistoryStore Store) CreateService(FakeUpdater? updater = null, string name = "orchestration", bool invalidBackupDirectory = false, IAutoUpdatePackageStore? packageStore = null)
+    private (UpdateOrchestrationService Service, FakeUpdater Updater, UpdateHistoryStore Store) CreateService(FakeUpdater? updater = null, string name = "orchestration", bool invalidBackupDirectory = false, IAutoUpdatePackageStore? packageStore = null, Func<UpdateOperationKind, CancellationToken, Task>? transitionHook = null)
     {
         var dataDirectory = Path.Combine(TempRoot, name, "data");
         var backupDirectory = Path.Combine(TempRoot, name, "backups");
@@ -23,7 +23,7 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         var store = new UpdateHistoryStore(database);
         updater ??= new FakeUpdater();
         packageStore ??= CreatePackageStore(Path.Combine(TempRoot, name, "update-workspace"));
-        return (new UpdateOrchestrationService(updater, store, backupService, packageStore), updater, store);
+        return (new UpdateOrchestrationService(updater, store, backupService, packageStore, transitionHook), updater, store);
     }
 
     [Fact]
@@ -117,6 +117,108 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
     }
 
     [Fact]
+    public async Task AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary()
+    {
+        UpdateOrchestrationService? service = null;
+        var manualProbe = new TaskCompletionSource<UpdateOperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task ProbeAtStepBoundary(UpdateOperationKind nextOperation, CancellationToken cancellationToken)
+        {
+            if (nextOperation != UpdateOperationKind.Download)
+            {
+                return Task.CompletedTask;
+            }
+
+            return ProbeManualDownload();
+
+            async Task ProbeManualDownload()
+            {
+                var probe = await service!.DownloadAsync(UpdateTriggerKind.Manual, cancellationToken);
+                manualProbe.SetResult(probe);
+            }
+        }
+
+        var created = CreateService(name: "continuous-run-lock", transitionHook: ProbeAtStepBoundary);
+        service = created.Service;
+        var updater = created.Updater;
+
+        var automaticRun = service.RunAutomaticAsync();
+        var manual = await manualProbe.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Anti-vacuum probe: any accepted manual operation is a red test. The required behavior is the explicit
+        // UPDATE_LOCK_ACTIVE rejection while the automatic run is between its check and download steps.
+        Assert.Equal("UPDATE_LOCK_ACTIVE", manual.ApplicationErrorCode);
+        Assert.Equal("Skipped", manual.Outcome);
+        Assert.Equal(UpdateTriggerKind.Manual, manual.Trigger);
+
+        var final = await automaticRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Installing", final.State);
+        Assert.Equal(1, updater.CheckCalls);
+        Assert.Equal(1, updater.DownloadCalls);
+        Assert.Equal(1, updater.InstallCalls);
+        var history = service.GetHistory();
+        Assert.Contains(history, h => h.Operation == UpdateOperationKind.Download
+            && h.Trigger == UpdateTriggerKind.Manual
+            && h.ApplicationErrorCode == "UPDATE_LOCK_ACTIVE");
+        Assert.Contains(history, h => h.Operation == UpdateOperationKind.Download
+            && h.Trigger == UpdateTriggerKind.Automatic
+            && h.State == "ReadyToInstall");
+    }
+
+    [Fact]
+    public async Task AutomaticRun_DownloadFailure_IsStableAuditedAndDoesNotInstall()
+    {
+        var updater = new FakeUpdater
+        {
+            DownloadResultFactory = () => new AutoUpdateResult(
+                AutoUpdateOutcome.Failed,
+                AutoUpdateState.Failed,
+                AutoUpdateResultCode.Failed,
+                "synthetic download interruption",
+                new AutoUpdateError(AutoUpdateErrorCode.DownloadFailed, "synthetic download interruption", null, null)),
+        };
+        var (service, _, _) = CreateService(updater, "automatic-download-failure");
+
+        var result = await service.RunAutomaticAsync();
+
+        Assert.Equal("Failed", result.Outcome);
+        Assert.Equal("UPSTREAM_DOWNLOADFAILED", result.ApplicationErrorCode);
+        Assert.Equal(1, updater.CheckCalls);
+        Assert.Equal(1, updater.DownloadCalls);
+        Assert.Equal(0, updater.InstallCalls);
+        var entry = service.GetHistory().Single(h => h.Operation == UpdateOperationKind.Download);
+        Assert.Equal("UPSTREAM_DOWNLOADFAILED", entry.ApplicationErrorCode);
+        Assert.Equal(UpdateTriggerKind.Automatic, entry.Trigger);
+    }
+
+    [Fact]
+    public async Task AutomaticRun_InstallationFailure_IsStableAuditedAfterMandatoryBackup()
+    {
+        var updater = new FakeUpdater
+        {
+            InstallResultFactory = () => new AutoUpdateResult(
+                AutoUpdateOutcome.Failed,
+                AutoUpdateState.Failed,
+                AutoUpdateResultCode.Failed,
+                "synthetic installation script failure",
+                new AutoUpdateError(AutoUpdateErrorCode.InstallationFailed, "synthetic installation script failure", null, null)),
+        };
+        var (service, _, _) = CreateService(updater, "automatic-installation-failure");
+
+        var result = await service.RunAutomaticAsync();
+
+        Assert.Equal("Failed", result.Outcome);
+        Assert.Equal("UPSTREAM_INSTALLATIONFAILED", result.ApplicationErrorCode);
+        Assert.Equal(1, updater.CheckCalls);
+        Assert.Equal(1, updater.DownloadCalls);
+        Assert.Equal(1, updater.InstallCalls);
+        var history = service.GetHistory();
+        Assert.Contains(history, h => h.Operation == UpdateOperationKind.Backup && h.Outcome == "Success");
+        var entry = history.Single(h => h.Operation == UpdateOperationKind.Apply);
+        Assert.Equal("UPSTREAM_INSTALLATIONFAILED", entry.ApplicationErrorCode);
+        Assert.Equal(UpdateTriggerKind.Automatic, entry.Trigger);
+    }
+
+    [Fact]
     public async Task SettingsAndHistory_SurviveProcessLikeStoreRecreation()
     {
         var dataDirectory = Path.Combine(TempRoot, "restart", "data");
@@ -129,6 +231,12 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         var configuration = TestDatabase.CreateConfiguration(dataDirectory, new Dictionary<string, string?> { ["Fondslupe:BackupDirectory"] = Path.Combine(dataDirectory, "backups") });
         var service = new UpdateOrchestrationService(updater, store, new DatabaseBackupService(database, configuration), CreatePackageStore(Path.Combine(dataDirectory, "update-workspace")));
         await service.ApplyAsync(UpdateTriggerKind.Automatic);
+
+        var rollbackDescriptorPath = Path.Combine(dataDirectory, "update-workspace", RollbackAwareUpdateScriptGenerator.DatabaseRollbackFileName);
+        Assert.True(File.Exists(rollbackDescriptorPath));
+        var rollbackDescriptor = await File.ReadAllTextAsync(rollbackDescriptorPath);
+        Assert.Contains("backupPath", rollbackDescriptor);
+        Assert.Contains("databasePath", rollbackDescriptor);
 
         var recreatedDatabase = TestDatabase.CreateInitializer(dataDirectory);
         recreatedDatabase.Initialize();
@@ -246,6 +354,7 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         public Func<CancellationToken, Task<AutoUpdateResult>>? CheckHandler { get; init; }
         public Func<CancellationToken, Task<AutoUpdateResult>>? InstallHandler { get; init; }
         public Func<AutoUpdateResult>? CheckResultFactory { get; init; }
+        public Func<AutoUpdateResult>? DownloadResultFactory { get; init; }
         public Func<AutoUpdateResult>? InstallResultFactory { get; init; }
 
         public Task<AutoUpdateResult> RunUpdateAsync(CancellationToken ct)
@@ -263,7 +372,7 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         public Task<AutoUpdateResult> DownloadAsync(CancellationToken ct)
         {
             DownloadCalls++;
-            return Task.FromResult(Success(AutoUpdateState.ReadyToInstall, AutoUpdateResultCode.ReadyToInstall));
+            return Task.FromResult(DownloadResultFactory?.Invoke() ?? Success(AutoUpdateState.ReadyToInstall, AutoUpdateResultCode.ReadyToInstall));
         }
 
         public Task<AutoUpdateResult> InstallAsync(bool confirmDowntime, bool force, CancellationToken ct)

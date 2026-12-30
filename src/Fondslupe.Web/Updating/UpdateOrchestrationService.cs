@@ -15,19 +15,27 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     private readonly UpdateHistoryStore _history;
     private readonly DatabaseBackupService _backupService;
     private readonly IAutoUpdatePackageStore _packageStore;
+    private readonly Func<UpdateOperationKind, CancellationToken, Task>? _automaticStepTransition;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
 
     /// <summary>Initializes the application boundary.</summary>
+    /// <param name="updater">The msTools updater boundary used for release operations.</param>
+    /// <param name="history">The persistent update audit store.</param>
+    /// <param name="backupService">The mandatory pre-update database backup service.</param>
+    /// <param name="packageStore">The msTools package store exposing lock and workspace state.</param>
+    /// <param name="automaticStepTransition">Optional test seam invoked while the continuous automatic-run lock remains held.</param>
     public UpdateOrchestrationService(
         IAutoUpdateOrchestrator updater,
         UpdateHistoryStore history,
         DatabaseBackupService backupService,
-        IAutoUpdatePackageStore packageStore)
+        IAutoUpdatePackageStore packageStore,
+        Func<UpdateOperationKind, CancellationToken, Task>? automaticStepTransition = null)
     {
         _updater = updater;
         _history = history;
         _backupService = backupService;
         _packageStore = packageStore;
+        _automaticStepTransition = automaticStepTransition;
     }
 
     /// <inheritdoc />
@@ -73,6 +81,52 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     /// <inheritdoc />
     public Task<UpdateOperationResult> ApplyAsync(UpdateTriggerKind trigger, CancellationToken cancellationToken = default)
         => ExecuteSerializedAsync(UpdateOperationKind.Apply, trigger, ct => _updater.InstallAsync(confirmDowntime: true, force: false, ct), cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<UpdateOperationResult> RunAutomaticAsync(CancellationToken cancellationToken = default)
+    {
+        if (!await _operationGate.WaitAsync(0, cancellationToken))
+        {
+            var rejected = CreateLockRejection(UpdateOperationKind.Check, UpdateTriggerKind.Automatic);
+            _history.Record(rejected);
+            return rejected;
+        }
+
+        try
+        {
+            var check = await ExecuteOperationCoreAsync(
+                UpdateOperationKind.Check,
+                UpdateTriggerKind.Automatic,
+                ct => _updater.CheckForUpdateAsync(ct),
+                cancellationToken);
+            if (!string.Equals(check.State, "UpdateAvailable", StringComparison.Ordinal))
+            {
+                return check;
+            }
+
+            await RunAutomaticStepTransitionAsync(UpdateOperationKind.Download, cancellationToken);
+            var download = await ExecuteOperationCoreAsync(
+                UpdateOperationKind.Download,
+                UpdateTriggerKind.Automatic,
+                ct => _updater.DownloadAsync(ct),
+                cancellationToken);
+            if (!string.Equals(download.State, "ReadyToInstall", StringComparison.Ordinal))
+            {
+                return download;
+            }
+
+            await RunAutomaticStepTransitionAsync(UpdateOperationKind.Apply, cancellationToken);
+            return await ExecuteOperationCoreAsync(
+                UpdateOperationKind.Apply,
+                UpdateTriggerKind.Automatic,
+                ct => _updater.InstallAsync(confirmDowntime: true, force: false, ct),
+                cancellationToken);
+        }
+        finally
+        {
+            _operationGate.Release();
+        }
+    }
 
     /// <inheritdoc />
     public async Task<UpdateOperationResult> ResetLockAsync(UpdateTriggerKind trigger, CancellationToken cancellationToken = default)
@@ -176,20 +230,27 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     {
         if (!await _operationGate.WaitAsync(0, cancellationToken))
         {
-            var rejected = new UpdateOperationResult(
-                operation,
-                trigger,
-                "Skipped",
-                "LockRejected",
-                "ApplicationLockRejected",
-                "UPDATE_LOCK_ACTIVE",
-                "Another update operation is already active; the request was rejected instead of installing twice.",
-                null,
-                DateTimeOffset.UtcNow);
+            var rejected = CreateLockRejection(operation, trigger);
             _history.Record(rejected);
             return rejected;
         }
 
+        try
+        {
+            return await ExecuteOperationCoreAsync(operation, trigger, action, cancellationToken);
+        }
+        finally
+        {
+            _operationGate.Release();
+        }
+    }
+
+    private async Task<UpdateOperationResult> ExecuteOperationCoreAsync(
+        UpdateOperationKind operation,
+        UpdateTriggerKind trigger,
+        Func<CancellationToken, Task<AutoUpdateResult>> action,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var backupFailure = await CreatePreUpdateBackupAsync(operation, trigger, cancellationToken);
@@ -220,11 +281,27 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
             _history.Record(result);
             return result;
         }
-        finally
+    }
+
+    private async Task RunAutomaticStepTransitionAsync(UpdateOperationKind nextOperation, CancellationToken cancellationToken)
+    {
+        if (_automaticStepTransition is not null)
         {
-            _operationGate.Release();
+            await _automaticStepTransition(nextOperation, cancellationToken);
         }
     }
+
+    private static UpdateOperationResult CreateLockRejection(UpdateOperationKind operation, UpdateTriggerKind trigger)
+        => new(
+            operation,
+            trigger,
+            "Skipped",
+            "LockRejected",
+            "ApplicationLockRejected",
+            "UPDATE_LOCK_ACTIVE",
+            "Another update operation is already active; the request was rejected instead of installing twice.",
+            null,
+            DateTimeOffset.UtcNow);
 
 
     private async Task<UpdateOperationResult?> CreatePreUpdateBackupAsync(
@@ -240,6 +317,17 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
         try
         {
             var backup = await _backupService.CreateBackupAsync(cancellationToken);
+            Directory.CreateDirectory(_packageStore.RootDirectory);
+            var rollbackMetadata = JsonSerializer.Serialize(new
+            {
+                backupPath = backup.BackupPath,
+                databasePath = _backupService.GetDatabasePath(),
+                sha256 = backup.Sha256,
+            });
+            await File.WriteAllTextAsync(
+                Path.Combine(_packageStore.RootDirectory, RollbackAwareUpdateScriptGenerator.DatabaseRollbackFileName),
+                rollbackMetadata,
+                cancellationToken);
             var details = JsonSerializer.Serialize(new
             {
                 backupPath = backup.BackupPath,

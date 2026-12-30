@@ -26,20 +26,10 @@ public sealed class SelfUpdateCoordinator
         }
 
         // Mark the attempt before executing. Even a failing run must not turn into an immediate retry loop.
+        // The complete chain remains one continuously locked orchestration run; manual operations entering any
+        // step boundary are rejected by the same application lock instead of interfering with the run.
         _lastAttemptUtc = nowUtc;
-        var check = await _orchestration.CheckAsync(UpdateTriggerKind.Automatic, cancellationToken);
-        if (!string.Equals(check.State, "UpdateAvailable", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        var download = await _orchestration.DownloadAsync(UpdateTriggerKind.Automatic, cancellationToken);
-        if (!string.Equals(download.State, "ReadyToInstall", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        await _orchestration.ApplyAsync(UpdateTriggerKind.Automatic, cancellationToken);
+        await _orchestration.RunAutomaticAsync(cancellationToken);
         return true;
     }
 }

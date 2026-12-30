@@ -35,6 +35,9 @@ public sealed class DatabaseBackupService
         _configuration = configuration;
     }
 
+    /// <summary>Gets the operational database path protected by the backup.</summary>
+    public string GetDatabasePath() => _database.GetDatabasePath();
+
     /// <summary>Gets the effective backup directory.</summary>
     public string GetBackupDirectory()
     {

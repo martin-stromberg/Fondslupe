@@ -74,6 +74,53 @@ public sealed class UpdateConfigurationTests
     }
 
     [Fact]
+    public void EnabledSelfUpdate_WithOperationalPathsInsideApplicationDirectory_IsRejectedBeforeUnsafeMoveAside()
+    {
+        var appDirectory = Path.Combine(Path.GetTempPath(), "fondslupe-layout-app");
+        var dataDirectory = Path.Combine(appDirectory, "data");
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Fondslupe:Update:SelfUpdateEnabled"] = "true",
+        }).Build();
+        var settings = UpdateConfiguration.Load(configuration, dataDirectory);
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            UpdateConfiguration.ValidateSelfUpdatePaths(settings, configuration, dataDirectory, appDirectory));
+
+        Assert.Contains("must resolve outside the application directory", exception.Message);
+    }
+
+    [Fact]
+    public void EnabledSelfUpdate_WithOperationalPathsOutsideApplicationDirectory_IsAccepted()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fondslupe-layout-safe");
+        var appDirectory = Path.Combine(root, "app");
+        var dataDirectory = Path.Combine(root, "data");
+        var backupDirectory = Path.Combine(root, "backups");
+        var workspaceDirectory = Path.Combine(root, "update-workspace");
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Fondslupe:Update:SelfUpdateEnabled"] = "true",
+            ["Fondslupe:BackupDirectory"] = backupDirectory,
+            ["Fondslupe:Update:WorkspaceDirectory"] = workspaceDirectory,
+        }).Build();
+        var settings = UpdateConfiguration.Load(configuration, dataDirectory);
+
+        UpdateConfiguration.ValidateSelfUpdatePaths(settings, configuration, dataDirectory, appDirectory);
+    }
+
+    [Fact]
+    public void DisabledSelfUpdate_WithDevelopmentInternalDataLayout_RemainsAllowed()
+    {
+        var appDirectory = Path.Combine(Path.GetTempPath(), "fondslupe-layout-disabled-app");
+        var dataDirectory = Path.Combine(appDirectory, "data");
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
+        var settings = UpdateConfiguration.Load(configuration, dataDirectory);
+
+        UpdateConfiguration.ValidateSelfUpdatePaths(settings, configuration, dataDirectory, appDirectory);
+    }
+
+    [Fact]
     public void UpdateEnums_HaveExplicitTestCoverageForRepositoryHook()
     {
         Assert.Equal(2, Enum.GetValues<UpdateTriggerKind>().Length);

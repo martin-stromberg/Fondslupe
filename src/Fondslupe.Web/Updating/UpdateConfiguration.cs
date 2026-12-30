@@ -12,6 +12,9 @@ public static class UpdateConfiguration
     public const string ExpectedRepositoryName = "Fondslupe";
 
     /// <summary>Loads and validates effective update settings from configuration.</summary>
+    /// <param name="configuration">The application configuration containing the Fondslupe update section.</param>
+    /// <param name="dataDirectory">The effective operational data directory used to resolve relative update paths.</param>
+    /// <returns>The immutable effective update settings snapshot.</returns>
     public static UpdateSettingsSnapshot Load(IConfiguration configuration, string dataDirectory)
     {
         var owner = configuration["Fondslupe:Update:RepositoryOwner"];
@@ -87,5 +90,53 @@ public static class UpdateConfiguration
             owner,
             repository,
             Path.GetFullPath(workspace));
+    }
+
+    /// <summary>
+    /// Ensures that an enabled self-update cannot move its own live data, backup or updater workspace away
+    /// together with the application directory. Move-aside installation requires these operational paths outside
+    /// the application root; development mode with self-update disabled is unaffected.
+    /// </summary>
+    /// <param name="settings">The previously loaded effective update settings.</param>
+    /// <param name="configuration">The application configuration containing the optional backup directory override.</param>
+    /// <param name="dataDirectory">The effective operational data directory.</param>
+    /// <param name="applicationDirectory">The physical application directory that will be moved aside during updates.</param>
+    public static void ValidateSelfUpdatePaths(
+        UpdateSettingsSnapshot settings,
+        IConfiguration configuration,
+        string dataDirectory,
+        string applicationDirectory)
+    {
+        if (!settings.SelfUpdateEnabled)
+        {
+            return;
+        }
+
+        var backupDirectory = configuration["Fondslupe:BackupDirectory"];
+        if (string.IsNullOrWhiteSpace(backupDirectory))
+        {
+            backupDirectory = Path.Combine(dataDirectory, "backups");
+        }
+
+        RequireOutsideApplicationRoot("Fondslupe:DataDirectory", dataDirectory, applicationDirectory);
+        RequireOutsideApplicationRoot("Fondslupe:BackupDirectory", backupDirectory, applicationDirectory);
+        RequireOutsideApplicationRoot("Fondslupe:Update:WorkspaceDirectory", settings.WorkspaceDirectory, applicationDirectory);
+    }
+
+    private static void RequireOutsideApplicationRoot(string settingName, string candidatePath, string applicationDirectory)
+    {
+        var candidate = Path.GetFullPath(candidatePath);
+        var applicationRoot = Path.GetFullPath(applicationDirectory);
+        var relative = Path.GetRelativePath(applicationRoot, candidate);
+        var inside = string.Equals(relative, ".", StringComparison.Ordinal)
+            || (!string.Equals(relative, "..", StringComparison.Ordinal)
+                && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal)
+                && !Path.IsPathRooted(relative));
+        if (inside)
+        {
+            throw new InvalidOperationException(
+                $"Invalid self-update layout: '{settingName}' must resolve outside the application directory because rollback-aware updates move the complete application directory aside.");
+        }
     }
 }
