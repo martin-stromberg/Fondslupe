@@ -102,6 +102,62 @@ und keine echten Release-Nachweise. In den realen Release-Workflows werden die
 Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
 `releaseNotes` eingebettet.
 
+## Persistenz, Backup und Update-Orchestrierung (Schritt 2)
+
+### Betreiberkonfiguration
+
+Die Betriebsdaten bleiben installationslokal konfigurierbar; keine maschinenlokalen Pfade
+sind im Code oder in diesem Repository fest einprogrammiert.
+
+| Einstellung | Wirkung | Standard |
+|---|---|---|
+| `Fondslupe:DataDirectory` | SQLite-Datenbank sowie Standardbasis für Backup-/Update-Arbeitsbereich | `data` unterhalb des Anwendungsverzeichnisses |
+| `Fondslupe:BackupDirectory` | Ziel der integritätsgesicherten Datenbank-Backups | `<DataDirectory>/backups` |
+| `Fondslupe:Update:WorkspaceDirectory` | Arbeitsbereich für Downloads, Status-, Lock- und Installationsdateien des Updaters | `<DataDirectory>/update` |
+| `Fondslupe:Update:SelfUpdateEnabled` | aktiviert den automatischen Update-Impuls | `false` |
+| `Fondslupe:Update:ScheduledTimeUtc` | täglicher Impuls in UTC, Format `HH:mm`; leer bedeutet Intervallbetrieb | `02:30` |
+| `Fondslupe:Update:CheckIntervalMinutes` | Intervall für den Intervallbetrieb (1–1440) | `360` |
+| `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
+
+Die Release-Quelle ist bewusst nicht frei umschaltbar: Sie ist auf die GitHub-Releases des
+kanonischen Fondslupe-Repositorys festgelegt; abweichende Owner-/Repository-Werte werden
+beim Start als Konfigurationsfehler abgelehnt. Die `msTools.Updater`-Abhängigkeit liegt
+als fixierte Version `0.11.0-rc.8` in der versionierten repo-lokalen Paketquelle
+`external/msTools.Updater/`; `NuGet.config` enthält keine Zugangsdaten.
+
+### Backup-/Restore-Kette
+
+Vor jeder Anwendung eines Updates erzeugt die Orchestrierung ein Online-SQLite-Backup mit
+Begleitmanifest (Schema-Version, Zeitpunkt, SHA-256, Größe, angewendete Migrationen).
+Schlägt dieses Backup fehl, wird das Update nicht gestartet; der Fehler erhält den
+stabilen Anwendungscode `UPDATE_BACKUP_FAILED` und einen Verlaufseintrag. Ein Restore
+ist absichtlich nur in eine ausdrücklich benannte isolierte Wiederherstellungsdatenbank
+möglich — niemals durch Überschreiben der laufenden Quelldatenbank oder des Backups.
+Das Manifest wird vor dem Restore gegen den tatsächlichen Backup-Hash geprüft.
+
+### Update-Orchestrierung und Sperrverhalten
+
+Die Anwendung kapselt `msTools.Updater` hinter einer eigenen kopflosen Orchestrierungsgrenze.
+Release-Prüfung, Download/Integritätsprüfung und Anwendung sind getrennte, maschinell
+lesbare Operationen. Manuelle und automatische Auslöser laufen über dieselbe serialisierte
+Sperre; eine parallele zweite Anforderung wird mit `UPDATE_LOCK_ACTIVE` abgelehnt statt
+doppelt zu installieren. Frische Locks werden nicht implizit entfernt. Ein nachweislich
+veralteter Lock kann nur über dieselbe Orchestrierungsgrenze kontrolliert und auditiert
+zurückgesetzt werden; das Ergebnis ist ebenfalls maschinell lesbar.
+
+Der automatische Impuls führt dieselbe Kette aus: Release-Prüfung → Download/Hash-/Größen-/
+ZIP-Prüfung → Backup → Anwendung. Jeder Lauf wird mit Auslöseart `Automatic` im
+SQLite-Verlauf (`update_history`) auditiert; die wirksame nicht-geheime Konfiguration liegt
+in `update_settings`. Ein fehlgeschlagener Lauf wird nicht sofort wiederholt, sondern
+frühestens zum nächsten planmäßigen Impuls. In diesem Schritt wird absichtlich keine
+ungeschützte öffentliche HTTP-Update-Steuerung geöffnet; geschützte HTTP-/MCP-/UI-Zugänge
+verwenden später dieselbe Grenze.
+
+Die Neustartabstraktion ist plattformbewusst geplant: IIS/ANCM auf Windows und systemd auf
+Linux, jeweils ohne eingebaute Hostnamen, lokale Pfade oder Zugangsdaten. Die tatsächliche
+reale Pre-Release-zu-Stable-Aktualisierung auf der Testinstanz ist ausdrücklich ein
+externer Restnachweis späterer Schritte und wird hier nicht künstlich vorweggenommen.
+
 ### npm-Sicherheitsbefund des Release-Toolings (Stand 2026-12-30)
 
 Die Release-Automation ist vollständig eine Entwicklungs-/CI-Abhängigkeit; `npm audit --omit=dev`

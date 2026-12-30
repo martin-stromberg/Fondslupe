@@ -11,7 +11,7 @@ Webservice für den Blick ins Innere von Fonds und ETFs: Zu einer ISIN liefert d
 
 ## Aktueller Stand
 
-**Schritt 1 — Auslieferungs- und Betriebsgrundgerüst:** Die Anwendung startet ohne vorkonfigurierte Secrets, initialisiert/migriert ihre SQLite-Betriebsdatenhaltung idempotent und beantwortet `/health` ohne Authentifizierung. Fachliche ISIN-Abfragen, Adapter und die Verwaltungsoberfläche folgen in späteren Schritten.
+**Schritt 2 — Persistenz und Update-Orchestrierung:** Die Anwendung startet ohne vorkonfigurierte Secrets, initialisiert/migriert ihre SQLite-Betriebsdatenhaltung idempotent und beantwortet `/health` ohne Authentifizierung. Sie besitzt zusätzlich eine integritätsgesicherte Backup-/Restore-Kette, eine gekapselte msTools.Updater-Orchestrierung gegen die GitHub-Releases dieses Repositorys sowie einen installationslokal konfigurierbaren automatischen Update-Impuls ohne ungeschützte öffentliche Update-API. Fachliche ISIN-Abfragen, Adapter, einheitliche Client-Sicherheit und die Verwaltungsoberfläche folgen in späteren Schritten.
 
 ## Bauen und Testen
 

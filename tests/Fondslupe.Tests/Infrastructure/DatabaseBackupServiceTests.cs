@@ -97,6 +97,34 @@ public sealed class DatabaseBackupServiceTests : TempDirectoryTest
     }
 
     [Fact]
+    public async Task RestoreToIsolatedDatabase_RejectsMissingIntegrityManifest()
+    {
+        var (_, backups) = CreateServices("missing-manifest");
+        var backup = await backups.CreateBackupAsync();
+        File.Delete(backup.ManifestPath);
+
+        var target = Path.Combine(TempRoot, "missing-manifest", "isolated.db");
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => backups.RestoreToIsolatedDatabaseAsync(backup.BackupPath, target));
+
+        Assert.Contains("manifest", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
+    public async Task RestoreToIsolatedDatabase_RejectsManifestWithoutHash()
+    {
+        var (_, backups) = CreateServices("hashless-manifest");
+        var backup = await backups.CreateBackupAsync();
+        await File.WriteAllTextAsync(backup.ManifestPath, "{ \"schemaVersion\": \"1\" }");
+
+        var target = Path.Combine(TempRoot, "hashless-manifest", "isolated.db");
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => backups.RestoreToIsolatedDatabaseAsync(backup.BackupPath, target));
+
+        Assert.Contains("SHA-256", exception.Message);
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
     public async Task CreateBackup_ThenControlledDeleteTest_LeavesBackupUnchanged()
     {
         var (database, backups) = CreateServices("stable-backup");

@@ -115,9 +115,9 @@ public sealed class DatabaseBackupService
             throw new InvalidOperationException("Backup restore failed: the isolated target database already exists.");
         }
 
-        var expectedHash = await TryReadExpectedHashAsync(backupFullPath, cancellationToken);
+        var expectedHash = await ReadExpectedHashAsync(backupFullPath, cancellationToken);
         var actualHash = await ComputeSha256Async(backupFullPath, cancellationToken);
-        if (!string.IsNullOrEmpty(expectedHash) && !string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("Backup restore failed: backup SHA-256 does not match its manifest.");
         }
@@ -148,18 +148,24 @@ public sealed class DatabaseBackupService
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    private static async Task<string?> TryReadExpectedHashAsync(string backupPath, CancellationToken cancellationToken)
+    private static async Task<string> ReadExpectedHashAsync(string backupPath, CancellationToken cancellationToken)
     {
         var manifestPath = backupPath + ".manifest.json";
         if (!File.Exists(manifestPath))
         {
-            return null;
+            throw new InvalidOperationException("Backup restore failed: the backup integrity manifest is missing.");
         }
 
         try
         {
             using var document = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath, cancellationToken));
-            return document.RootElement.TryGetProperty("databaseSha256", out var property) ? property.GetString() : null;
+            if (!document.RootElement.TryGetProperty("databaseSha256", out var property)
+                || string.IsNullOrWhiteSpace(property.GetString()))
+            {
+                throw new InvalidOperationException("Backup restore failed: the backup integrity manifest does not contain a database SHA-256 hash.");
+            }
+
+            return property.GetString()!;
         }
         catch (JsonException)
         {

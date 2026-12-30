@@ -4,6 +4,42 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 2: Persistenz, Backup und Update-Orchestrierung
+
+### Neu
+
+- **Persistenter Kopfkern:** Die SQLite-Betriebsdatenhaltung erhält Migrationen für
+  updatebezogene Einstellungen und append-only Verlaufsdaten; erneute Starts behalten
+  Betriebsdaten und wenden Migrationen idempotent an.
+- **Integritätsgesicherte Backup-/Restore-Kette:** Online-SQLite-Backups mit Manifest
+  (SHA-256, Größe, Zeitpunkt, Migrationsstand); Restore ausschließlich in eine isolierte
+  Wiederherstellungsdatenbank ohne Überschreibung von Quelle oder Backup.
+- **Anwendungseigene Update-Orchestrierung:** `msTools.Updater` 0.11.0-rc.8 ist hinter
+  einer kopflosen Anwendungsgrenze gekapselt. Release-Prüfung, Download/Integritätsprüfung
+  und Anwendung sind getrennte maschinell lesbare Operationen mit stabilen
+  Anwendungsfehlercodes, serialisiertem Lock-Verhalten, kontrolliertem Reset veralteter
+  Locks und SQLite-Auditverlauf.
+- **Pflicht-Backup vor Update-Anwendung:** Schlägt das Backup fehl, startet das Update
+  nicht (`UPDATE_BACKUP_FAILED`).
+- **Konfigurierbarer automatischer Self-Update-Impuls:** Aktivierung, UTC-Zeitplan/Intervall
+  und Release-Kanal (`prerelease`/`stable`) sind installationslokal konfigurierbar. Der
+  Impuls nutzt denselben Orchestrierungskern wie spätere manuelle Zugänge, auditiert die
+  Auslöseart und wiederholt Fehlschläge nicht in einer Schleife. Es wird bewusst keine
+  ungeschützte öffentliche Update-Steuerung geöffnet.
+- **Reproduzierbare Updater-Paketquelle:** Die fixierte `msTools.Updater`-Version wird über
+  die versionierte repo-lokale `.nupkg`-Quelle ohne Zugangsdaten aufgelöst.
+- **Plattformbewusste Neustartabstraktion:** IIS/ANCM- und systemd-Neustartmodelle sind als
+  maschinenunabhängige Pläne hinter derselben Orchestrierung prüfbar.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Der reale Update-Nachweis wird nicht in diesem Schritt erzeugt: Nach Owner-Merge entsteht
+  zunächst das installierte Pre-Release; die nicht-zirkuläre reale Aktualisierung dieses
+  Pre-Releases auf ein späteres Stable-Release bleibt externer Restnachweis der folgenden
+  Milestones beziehungsweise Schritt 19.
+- Der reale nächtliche Self-Update-Betrieb auf der produktiven Testinstallation beginnt
+  erst nach Berechtigung durch die einheitliche Client-Sicherheit und reale Installation.
+
 ## Unveröffentlicht — Schritt 1: Auslieferungs- und Betriebsgrundgerüst mit Health
 
 ### Neu
