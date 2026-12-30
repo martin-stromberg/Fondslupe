@@ -16,6 +16,7 @@ public sealed class NetworkBindingTests
         var addresses = NetworkBinding.ResolveBindAddresses(config);
 
         Assert.NotEmpty(addresses);
+        Assert.True(false, "INTENTIONAL CI PROBE FAILURE - not a product defect");
         Assert.True(NetworkBinding.IsLoopbackOnly(addresses));
         Assert.All(addresses, a => Assert.Contains("5080", a));
     }
