@@ -30,9 +30,9 @@ public sealed class NetworkUsageGuardTests
         return directory!.FullName;
     }
 
-    private static IEnumerable<string> EnumerateCSharpSources(string root)
+    private static IEnumerable<string> EnumerateCSharpSources(string root, params string[] relativeDirectories)
     {
-        foreach (var directory in new[] { "src", "tests" })
+        foreach (var directory in relativeDirectories)
         {
             var start = Path.Combine(root, directory);
             if (!Directory.Exists(start))
@@ -59,7 +59,7 @@ public sealed class NetworkUsageGuardTests
         var root = FindRepositoryRoot();
         var violations = new List<string>();
 
-        foreach (var file in EnumerateCSharpSources(root))
+        foreach (var file in EnumerateCSharpSources(root, "src", "tests"))
         {
             // The guard itself must name the patterns - it is the single allowed location.
             if (file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal))
@@ -88,7 +88,13 @@ public sealed class NetworkUsageGuardTests
         var root = FindRepositoryRoot();
         var violations = new List<string>();
 
-        foreach (var file in EnumerateCSharpSources(Path.Combine(root, "tests").TrimEnd(Path.DirectorySeparatorChar)))
+        var testFiles = EnumerateCSharpSources(root, "tests").ToArray();
+        Assert.True(testFiles.Length > 0, "The endpoint guard must scan real test sources instead of running vacuously.");
+        Assert.True(
+            testFiles.Any(file => file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal)),
+            "The endpoint guard scan root must include this test file.");
+
+        foreach (var file in testFiles)
         {
             var content = File.ReadAllText(file);
             if (content.Contains("https://", StringComparison.Ordinal) && !file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal))
