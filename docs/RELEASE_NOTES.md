@@ -23,9 +23,10 @@ führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
   `release-metadata.json` (Schema-Version, Produktname, Version, Commit-SHA, Build-UTC,
   Runtime-Identifier, Paketformat, Update-Kanal) und denselben Installations-/Update-Skripten
   wie spätere Release-Assets.
-- **`update-manifest.json`-Vertrag** (msTools.Updater-kompatibel): schema-geprüfte
-  Manifest-Kandidatenform in der Entwicklungs-CI; Generator bricht bei fehlenden oder
-  inkonsistenten Pflichtfeldern hart ab (durch Fehlerinjektionstests belegt).
+- **`update.json`-Vertrag** (msTools.Updater-GitHub-Quelle, verbindlich gegen
+  msTools.Updater 0.11.0-rc.8 verifiziert): schema-geprüfte Manifest-Kandidatenform in
+  der Entwicklungs-CI; Generator bricht bei fehlenden oder inkonsistenten Pflichtfeldern
+  hart ab (durch Fehlerinjektionstests belegt).
 - **Release-Automation**: Pre-Release bei Merge nach `staging`, Stable-Release bei Promotion
   nach `main` (semantic-release, conventional commits; `docs`/`chore`/`plan` ohne Versionsbump).
 - **Git-Hooks** (dokumentiert aktivierbar): Schutz geschützter Branches, Qualitätschecks

@@ -37,7 +37,7 @@ export function expectedReleaseAssetNames(version) {
   return [
     releaseAssetName(version, "win-x64"),
     releaseAssetName(version, "linux-x64"),
-    "update-manifest.json"
+    "update.json"
   ];
 }
 

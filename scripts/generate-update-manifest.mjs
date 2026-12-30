@@ -3,22 +3,22 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// msTools.Updater-compatible update manifest generator for Fondslupe.
+// msTools.Updater-compatible GitHub release manifest generator for Fondslupe.
 //
-// Contract (verified against the packaging/release automation of this repository, see
-// docs/installation/installation.md - the exact field structure is fixed there and must not
-// be guessed from consumer behavior):
-//   schemaVersion, productName, version, channel, prerelease, publishedAtUtc,
-//   assets[]: { runtimeIdentifier, assetName, assetUrl, sha256, sizeBytes }
-// Missing or inconsistent mandatory fields abort generation with a non-zero exit - the
-// release must fail loudly instead of publishing a corrupt manifest.
+// Verified contract (msTools.Updater 0.11.0-rc.8, net10.0; see
+// docs/installation/installation.md):
+//   file/asset name: update.json
+//   top level: version, releaseNotes, publishedAt, assets
+//   assets[]: platform, runtimeIdentifier, assetName, assetUrl, sha256, sizeBytes
+// The GitHub source derives the prerelease flag from the GitHub release itself, not from
+// the manifest. Missing or inconsistent mandatory fields abort generation with a non-zero
+// exit - the release must fail loudly instead of publishing a corrupt manifest.
 
-export const MANIFEST_SCHEMA_VERSION = "1";
-export const PRODUCT_NAME = "Fondslupe";
+export const MANIFEST_FILE_NAME = "update.json";
 
 const platforms = [
-  { runtimeIdentifier: "win-x64" },
-  { runtimeIdentifier: "linux-x64" }
+  { platform: "windows", runtimeIdentifier: "win-x64" },
+  { platform: "linux", runtimeIdentifier: "linux-x64" }
 ];
 
 export function releaseAssetName(version, runtimeIdentifier) {
@@ -51,15 +51,10 @@ export function validateUpdateManifest(manifest) {
     }
   };
 
-  requireString(manifest?.schemaVersion, "schemaVersion");
-  requireString(manifest?.productName, "productName");
   requireString(manifest?.version, "version");
-  requireString(manifest?.channel, "channel");
-  if (typeof manifest?.prerelease !== "boolean") {
-    problems.push("missing or non-boolean mandatory field 'prerelease'");
-  }
-  if (!manifest?.publishedAtUtc || Number.isNaN(Date.parse(manifest.publishedAtUtc))) {
-    problems.push("missing or invalid mandatory field 'publishedAtUtc'");
+  requireString(manifest?.releaseNotes, "releaseNotes");
+  if (!manifest?.publishedAt || Number.isNaN(Date.parse(manifest.publishedAt))) {
+    problems.push("missing or invalid mandatory field 'publishedAt'");
   }
 
   const assets = manifest?.assets;
@@ -74,6 +69,9 @@ export function validateUpdateManifest(manifest) {
     }
     for (const [index, asset] of assets.entries()) {
       const where = `assets[${index}]`;
+      if (!["windows", "linux"].includes(asset?.platform)) {
+        problems.push(`missing or unsupported mandatory field '${where}.platform'`);
+      }
       requireString(asset?.runtimeIdentifier, `${where}.runtimeIdentifier`);
       requireString(asset?.assetName, `${where}.assetName`);
       if (typeof asset?.assetUrl !== "string" || !asset.assetUrl.startsWith("https://")) {
@@ -93,23 +91,19 @@ export function validateUpdateManifest(manifest) {
 
 export function createUpdateManifest({
   version,
+  releaseNotes,
   publishedAt,
   repository,
   tag,
-  channel,
-  prerelease,
   assetDirectory = process.cwd()
 }) {
   assertMandatoryString(version, "version");
+  assertMandatoryString(releaseNotes, "releaseNotes");
   if (!publishedAt || Number.isNaN(Date.parse(publishedAt))) {
     throw new Error("publishedAt must be a valid ISO timestamp.");
   }
   if (!/^[^/\s]+\/[^/\s]+$/.test(repository ?? "")) {
     throw new Error("repository must be in owner/name format.");
-  }
-  assertMandatoryString(channel, "channel");
-  if (typeof prerelease !== "boolean") {
-    throw new Error("prerelease must be a boolean.");
   }
 
   const resolvedTag = tag || `v${version}`;
@@ -119,6 +113,7 @@ export function createUpdateManifest({
     const sizeBytes = statSync(assetPath).size;
     const sha256 = sha256File(assetPath);
     return {
+      platform: item.platform,
       runtimeIdentifier: item.runtimeIdentifier,
       assetName,
       assetUrl: `https://github.com/${repository}/releases/download/${resolvedTag}/${assetName}`,
@@ -128,12 +123,9 @@ export function createUpdateManifest({
   });
 
   const manifest = {
-    schemaVersion: MANIFEST_SCHEMA_VERSION,
-    productName: PRODUCT_NAME,
     version,
-    channel,
-    prerelease,
-    publishedAtUtc: publishedAt,
+    releaseNotes,
+    publishedAt,
     assets
   };
 
@@ -145,23 +137,22 @@ export function createUpdateManifest({
   return manifest;
 }
 
-export function writeUpdateManifest({ outputPath = "update-manifest.json", ...input }) {
+export function writeUpdateManifest({ outputPath = MANIFEST_FILE_NAME, ...input }) {
   const manifest = createUpdateManifest(input);
   writeFileSync(outputPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   return outputPath;
 }
 
 export function main(environment = process.env) {
-  const outputPath = environment.UPDATE_MANIFEST_PATH ?? "update-manifest.json";
+  const outputPath = environment.UPDATE_MANIFEST_PATH ?? MANIFEST_FILE_NAME;
   const publishedAt = environment.RELEASE_PUBLISHED_AT?.trim() || new Date().toISOString();
   writeUpdateManifest({
     outputPath,
     version: environment.RELEASE_VERSION,
+    releaseNotes: environment.RELEASE_NOTES,
     publishedAt,
     repository: environment.GITHUB_REPOSITORY,
     tag: environment.RELEASE_TAG,
-    channel: environment.RELEASE_CHANNEL,
-    prerelease: environment.RELEASE_PRERELEASE === "true",
     assetDirectory: environment.RELEASE_ASSET_DIRECTORY ?? process.cwd()
   });
   console.log(`Wrote ${basename(outputPath)}`);

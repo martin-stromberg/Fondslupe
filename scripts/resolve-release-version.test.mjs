@@ -32,7 +32,7 @@ test("expected asset names cover both runtimes and the manifest", () => {
   assert.deepEqual(names, [
     "Fondslupe-v2.0.0-win-x64.zip",
     "Fondslupe-v2.0.0-linux-x64.zip",
-    "update-manifest.json"
+    "update.json"
   ]);
 });
 
@@ -41,7 +41,7 @@ test("release asset completeness check", () => {
     assets: [
       { name: "Fondslupe-v2.0.0-win-x64.zip", state: "uploaded", size: 100 },
       { name: "Fondslupe-v2.0.0-linux-x64.zip", state: "uploaded", size: 100 },
-      { name: "update-manifest.json", state: "uploaded", size: 10 }
+      { name: "update.json", state: "uploaded", size: 10 }
     ]
   };
   assert.equal(releaseHasExpectedAssets(release, "2.0.0"), true);

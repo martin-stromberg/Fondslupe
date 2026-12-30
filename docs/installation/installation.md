@@ -40,14 +40,67 @@ Jedes Paket (Windows und Linux) enthält:
   (`development`/`prerelease`/`stable`),
 - `install/Install-Fondslupe.ps1` und `install/install-fondslupe.sh`.
 
-Bei einer Veröffentlichung liegt zusätzlich `update-manifest.json` als eigenes
-Release-Asset vor (msTools.Updater-kompatibel; Felder: `schemaVersion`, `productName`,
-`version`, `channel`, `prerelease`, `publishedAtUtc`, `assets[]` mit
-`runtimeIdentifier`, `assetName`, `assetUrl`, `sha256`, `sizeBytes`). Die exakte
-Feldstruktur ist in `scripts/generate-update-manifest.mjs` implementiert und durch
-`scripts/update-manifest.schema.json` sowie die Node-Tests festgeschrieben; sie wird vor
-der msTools.Updater-Integration (Schritt 2) gegen die verwendete Updater-Version
-verifiziert.
+Bei einer Veröffentlichung liegt zusätzlich **`update.json`** als eigenes Release-Asset
+vor. Das ist der verbindliche Manifest-Assetname der `msTools.Updater`-GitHub-Quelle
+(`AutoUpdateGithubSource.DefaultManifestAssetName`). Die Felder sind exakt:
+
+```json
+{
+  "version": "1.2.3",
+  "releaseNotes": "…",
+  "publishedAt": "2026-01-01T00:00:00.000Z",
+  "assets": [
+    {
+      "platform": "windows",
+      "runtimeIdentifier": "win-x64",
+      "assetName": "Fondslupe-v1.2.3-win-x64.zip",
+      "assetUrl": "https://github.com/<owner>/<repo>/releases/download/v1.2.3/Fondslupe-v1.2.3-win-x64.zip",
+      "sha256": "<64 kleine hex-zeichen>",
+      "sizeBytes": 123
+    }
+  ]
+}
+```
+
+Für Linux gilt dasselbe Asset mit `platform: linux` und `runtimeIdentifier: linux-x64`.
+`schemaVersion`, `productName`, `channel`, `prerelease` und `publishedAtUtc` gehören
+**nicht** zum Updater-Manifest; Schema-Version/Produkt/Kanal bleiben ausschließlich
+Bestandteil der paketinternen `release-metadata.json`. Die Prerelease-Eigenschaft
+ermittelt die `msTools.Updater`-GitHub-Quelle aus dem GitHub-Release selbst, nicht aus
+einem Manifestfeld.
+
+**Verbindliche Versionsentscheidung für Schritt 2:** `msTools.Updater` **0.11.0-rc.8**.
+Begründung: Diese Version zielt auf `net10.0` und ist damit zur verbindlichen
+Fondslupe-Zielplattform kompatibel; sie war in der FinanceManager-Referenzlinie als
+.NET-10-Updater-Version eingeführt und in die Hauptlinie integriert. Die neuere
+`1.0.0-rc.1` wurde ebenfalls inspiziert und hat denselben GitHub-Manifestvertrag, zielt
+aber auf `net11.0` und ist für das verbindlich auf `net10.0` festgelegte Grundgerüst
+nicht verwendbar.
+
+**Durchgeführte Vertragsverifikation (nachträgliche Korrektur, jetzt vor der
+Schritt-2-Integration festgeschrieben):** Die NuGet-Paketinhalte von `0.11.0-rc.8` und
+`1.0.0-rc.1` wurden direkt inspiziert. README und XML-Dokumentation nennen `update.json`;
+die reflektierten Typen enthalten `GithubReleaseManifest` mit `Version`, `ReleaseNotes`,
+`PublishedAt`, `Assets` sowie `GithubReleaseAsset` mit `Platform`, `RuntimeIdentifier`,
+`AssetName`, `AssetUrl`, `Sha256`, `SizeBytes`. Zusätzlich wurde ein temporärer,
+nicht committeter .NET-Prüfstand mit gefälschter GitHub-Releases-Antwort ausgeführt:
+`AutoUpdateGithubSource` las genau das oben gezeigte JSON, wählte das Windows-Asset aus
+und übernahm Version, ReleaseNotes, PublishedAt, Runtime-Identifier, Dateiname, URL,
+SHA-256 und Größe. Die FinanceManager-Referenz erzeugt dasselbe Format. Hinweis für
+Schritt 2: Die öffentliche `AutoUpdateLocalFolderSource` des Pakets erwartet bei direkter
+lokaler Deserialisierung eine abweichende `packages`-Form mit `fileName`/`uri`; der hier
+verbindliche Produktivvertrag ist daher ausdrücklich der **GitHub-Release-Vertrag** der
+`AutoUpdateGithubSource`, nicht die interne Offline-Ordnerform.
+
+Der Generator `scripts/generate-update-manifest.mjs` erzeugt diesen Vertrag und bricht
+bei fehlenden oder inkonsistenten Pflichtfeldern hart ab. Zusätzlich validiert
+`scripts/validate-update-manifest-schema.mjs` das erzeugte Manifest in der CI als echte
+JSON-Schema-Prüfung gegen `scripts/update-manifest.schema.json` (AJV, Draft 2020-12,
+inklusive `date-time`-Formatprüfung). Die Entwicklungs-CI erzeugt eine schema-geprüfte
+Kandidatenform desselben `update.json`-Vertrags; ihre Download-URLs sind Build-Kandidaten
+und keine echten Release-Nachweise. In den realen Release-Workflows werden die
+Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
+`releaseNotes` eingebettet.
 
 ## Installations-/Dienstbetrieb-Matrix
 
