@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  stable-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Setup Node 24.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+
+      - name: Build and test before release
+        run: |
+          dotnet restore Fondslupe.slnx
+          dotnet build Fondslupe.slnx --configuration Release --no-restore
+          dotnet test Fondslupe.slnx --configuration Release --no-build
+
+      - name: Install release tooling dependencies
+        run: npm ci
+
+      - name: Resolve release version
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version=$(node -e "import('./scripts/resolve-release-version.mjs').then(m => console.log(m.parseManualTag('${{ github.ref_name }}')))")
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/resolve-release-version.mjs
+          fi
+
+      - name: Build release packages
+        shell: pwsh
+        run: ./scripts/Build-ReleasePackages.ps1 -Version "${{ steps.resolve.outputs.version }}" -UpdateChannel "stable"
+
+      - name: Generate update manifest
+        env:
+          RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
+          RELEASE_CHANNEL: stable
+          RELEASE_PRERELEASE: "false"
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_ASSET_DIRECTORY: ${{ github.workspace }}/artifacts
+          UPDATE_MANIFEST_PATH: artifacts/update-manifest.json
+        run: node scripts/generate-update-manifest.mjs
+
+      - name: Publish stable release
+        if: github.ref_type == 'branch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
+          RELEASE_ASSET_PATHS: |
+            artifacts/Fondslupe-v${{ steps.resolve.outputs.version }}-win-x64.zip
+            artifacts/Fondslupe-v${{ steps.resolve.outputs.version }}-linux-x64.zip
+          RELEASE_MANIFEST_PATH: artifacts/update-manifest.json
+        run: node node_modules/semantic-release/bin/semantic-release.js
+
+      - name: Attach assets to manually tagged release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.ref_name }}" \
+            "artifacts/Fondslupe-v${{ steps.resolve.outputs.version }}-win-x64.zip" \
+            "artifacts/Fondslupe-v${{ steps.resolve.outputs.version }}-linux-x64.zip" \
+            artifacts/update-manifest.json \
+            --repo "${{ github.repository }}" --clobber

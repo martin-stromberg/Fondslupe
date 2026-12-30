@@ -1,0 +1,45 @@
+name: Staging to Main Promotion
+
+on:
+  workflow_run:
+    workflows: ["Pre-Release"]
+    types:
+      - completed
+    branches:
+      - staging
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  open-promotion-pr:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure label exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh label create automated-promotion --color 0E8A16 --force --repo "${{ github.repository }}" || true
+
+      - name: Open or update promotion PR staging -> main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing=$(gh pr list --base main --head staging --state open --json number --jq '.[0].number' --repo "${{ github.repository }}" || true)
+          if [ -n "$existing" ]; then
+            echo "Promotion PR #$existing already open."
+            exit 0
+          fi
+          gh pr create \
+            --base main --head staging \
+            --title "chore: promote staging to main" \
+            --body "Automated promotion pull request created after a successful Pre-Release run. Merging publishes the stable release." \
+            --label automated-promotion \
+            --draft \
+            --repo "${{ github.repository }}"

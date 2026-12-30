@@ -1,0 +1,247 @@
+name: PR CI for Staging
+
+on:
+  pull_request:
+    branches:
+      - staging
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+concurrency:
+  group: pr-staging-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  pr-static-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Verify formatting
+        run: dotnet format Fondslupe.slnx --verify-no-changes --verbosity minimal
+
+      - name: Repository and secret hygiene scan
+        run: |
+          set -e
+          echo "Scanning tracked files for secrets and machine-local references..."
+          violations=0
+          patterns='ghp_[A-Za-z0-9]|github_pat_|-----BEGIN|C:\\Users\\|D:\\Repositories|localhost:88'
+          while IFS= read -r file; do
+            case "$file" in
+              *.png|*.jpg|*.zip|*.ico|*.dll|*.nupkg) continue ;;
+            esac
+            if grep -E -i -l "$patterns" "$file" >/dev/null 2>&1; then
+              echo "::error::Hygiene violation in tracked file: $file"
+              violations=1
+            fi
+          done < <(git ls-files)
+          if [ "$violations" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Hygiene scan clean."
+
+      - name: Whitespace and line-ending check
+        run: |
+          violations=0
+          while IFS= read -r file; do
+            case "$file" in
+              *.png|*.jpg|*.zip|*.ico|*.dll|*.nupkg) continue ;;
+            esac
+            if grep -E -l " +$" "$file" >/dev/null 2>&1; then
+              echo "::warning::Trailing whitespace in $file"
+            fi
+          done < <(git ls-files)
+          echo "Whitespace scan done."
+
+  pr-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Restore
+        run: dotnet restore Fondslupe.slnx
+
+      - name: Build
+        run: dotnet build Fondslupe.slnx --configuration Release --no-restore
+
+      - name: Test (network-independent, with coverage)
+        run: dotnet test Fondslupe.slnx --configuration Release --no-build --collect:"XPlat Code Coverage" --results-directory TestResults
+
+      - name: Coverage gate
+        run: |
+          coverage_file=$(find TestResults -name "coverage.cobertura.xml" | head -1)
+          if [ -z "$coverage_file" ]; then
+            echo "::error::No coverage file produced."
+            exit 1
+          fi
+          rate=$(grep -o 'line-rate="[0-9.]*"' "$coverage_file" | head -1 | grep -o '[0-9.]*')
+          echo "Line coverage: $rate"
+          awk -v r="$rate" 'BEGIN { if (r + 0 < 0.5) { print "::error::Line coverage below 50% gate."; exit 1 } }'
+
+      - name: Node-based release tooling tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+
+      - name: Run manifest/metadata tooling tests
+        run: node --test scripts/generate-update-manifest.test.mjs scripts/validate-release-metadata.test.mjs scripts/resolve-release-version.test.mjs
+
+  pr-security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Restore with vulnerability data
+        run: dotnet restore Fondslupe.slnx
+
+      - name: Scan for vulnerable packages (including transitive)
+        run: |
+          dotnet list Fondslupe.slnx package --vulnerable --include-transitive > scan.txt 2>&1 || true
+          cat scan.txt
+          if grep -E "(Critical|High)" scan.txt | grep -vE "no vulnerable|0 Critical|0 High|has no reported" >/dev/null 2>&1; then
+            if grep -E ">.*(Critical|High)" scan.txt >/dev/null 2>&1; then
+              echo "::error::Vulnerable packages with critical/high severity detected."
+              exit 1
+            fi
+          fi
+          echo "Security scan completed: no critical/high vulnerabilities."
+
+  pr-package-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Setup Node 24.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+
+      - name: Determine artifact version
+        id: version
+        run: |
+          short_sha="${GITHUB_SHA:0:8}"
+          version="0.0.0-ci.${GITHUB_RUN_ID}-${short_sha}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Artifact version: $version"
+
+      - name: Build release packages (win-x64, linux-x64)
+        shell: pwsh
+        run: ./scripts/Build-ReleasePackages.ps1 -Version "${{ steps.version.outputs.version }}" -UpdateChannel "development"
+
+      - name: Generate schema-checked manifest candidate
+        run: |
+          RELEASE_VERSION="${{ steps.version.outputs.version }}" \
+          RELEASE_CHANNEL=development \
+          RELEASE_PRERELEASE=true \
+          RELEASE_TAG="v${{ steps.version.outputs.version }}" \
+          GITHUB_REPOSITORY="${{ github.repository }}" \
+          RELEASE_ASSET_DIRECTORY="$PWD/artifacts" \
+          UPDATE_MANIFEST_PATH=artifacts/update-manifest.candidate.json \
+          node scripts/generate-update-manifest.mjs
+
+      - name: Validate manifest candidate schema
+        run: |
+          node -e "
+            import('./scripts/generate-update-manifest.mjs').then((m) => {
+              const fs = require('node:fs');
+              const candidate = JSON.parse(fs.readFileSync('artifacts/update-manifest.candidate.json', 'utf8'));
+              const problems = m.validateUpdateManifest(candidate);
+              if (problems.length > 0) {
+                console.error('Manifest candidate schema violations: ' + problems.join('; '));
+                process.exit(1);
+              }
+              console.log('Manifest candidate schema valid.');
+            });
+          "
+
+      - name: Smoke-run linux-x64 artifact
+        run: |
+          mkdir -p /tmp/fondslupe-smoke
+          unzip -q -o artifacts/Fondslupe-v${{ steps.version.outputs.version }}-linux-x64.zip -d /tmp/fondslupe-smoke
+          chmod +x /tmp/fondslupe-smoke/Fondslupe.Web
+          cd /tmp/fondslupe-smoke
+          mkdir -p smoke-data
+          Fondslupe__DataDirectory=/tmp/fondslupe-smoke/smoke-data ./Fondslupe.Web &
+          app_pid=$!
+          echo "Started smoke app pid $app_pid"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:5080/health > health.json 2>/dev/null; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::linux-x64 smoke artifact did not answer /health."
+            kill $app_pid 2>/dev/null || true
+            exit 1
+          fi
+          cat health.json
+          grep -q '"status":"ok"' health.json || { echo "::error::Unexpected /health payload."; kill $app_pid 2>/dev/null || true; exit 1; }
+          grep -q "\"version\":\"${{ steps.version.outputs.version }}\"" health.json || { echo "::error::/health does not report the package version."; kill $app_pid 2>/dev/null || true; exit 1; }
+          kill $app_pid 2>/dev/null || true
+          echo "linux-x64 smoke test passed."
+
+      - name: Verify listener is loopback-only in smoke run
+        run: |
+          mkdir -p /tmp/fondslupe-smoke2
+          unzip -q -o artifacts/Fondslupe-v${{ steps.version.outputs.version }}-linux-x64.zip -d /tmp/fondslupe-smoke2
+          chmod +x /tmp/fondslupe-smoke2/Fondslupe.Web
+          cd /tmp/fondslupe-smoke2
+          mkdir -p smoke-data
+          Fondslupe__DataDirectory=/tmp/fondslupe-smoke2/smoke-data ./Fondslupe.Web > app.log 2>&1 &
+          app_pid=$!
+          sleep 8
+          if command -v ss >/dev/null 2>&1; then
+            ss -ltnp 2>/dev/null | grep 5080 || true
+            if ss -ltn 2>/dev/null | grep -E "(\*|0\.0\.0\.0):5080" >/dev/null; then
+              echo "::error::Application listens on a wildcard address - loopback-only contract broken."
+              kill $app_pid 2>/dev/null || true
+              exit 1
+            fi
+          fi
+          kill $app_pid 2>/dev/null || true
+          echo "Loopback listener verification passed."
+
+      - name: Upload versioned artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fondslupe-packages-${{ github.run_id }}-${{ steps.version.outputs.version }}
+          path: |
+            artifacts/Fondslupe-v${{ steps.version.outputs.version }}-win-x64.zip
+            artifacts/Fondslupe-v${{ steps.version.outputs.version }}-linux-x64.zip
+            artifacts/update-manifest.candidate.json
+          retention-days: 30

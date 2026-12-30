@@ -1,1 +1,30 @@
+# .NET build outputs
+bin/
+obj/
+artifacts/
+publish/
+out/
+
+# IDE / user files
+*.user
+*.suo
+.vs/
+.idea/
+
+# Test results
+TestResults/
+*.trx
+coverage*.xml
+coverage*.json
+
+# Node
+node_modules/
+
+# Runtime data of local runs
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Repo-local working files
 issue.md

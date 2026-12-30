@@ -1,0 +1,32 @@
+name: Security Scan
+
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Scan for vulnerable packages (including transitive)
+        run: |
+          dotnet restore Fondslupe.slnx
+          dotnet list Fondslupe.slnx package --vulnerable --include-transitive > scan.txt 2>&1 || true
+          cat scan.txt
+          if grep -E ">.*(Critical|High|Moderate)" scan.txt >/dev/null 2>&1; then
+            echo "::error::Vulnerable packages detected."
+            exit 1
+          fi
+          echo "No vulnerable packages detected."

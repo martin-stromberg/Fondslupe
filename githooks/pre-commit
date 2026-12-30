@@ -1,0 +1,39 @@
+#!/usr/bin/env sh
+set -eu
+
+# Fondslupe pre-commit hook.
+# Adopted from the pattern collection, adapted for this repository:
+# - translation-check.py and razor-l10n-check.py are NOT active yet, because this
+#   greenfield step has no localization infrastructure (@L[...]); they are kept in
+#   this folder for later adoption when the UI steps introduce localization.
+# - The secret scan runs in CI (pr-static-quality) for every pull request; locally
+#   the hygiene convention tests (tests/Fondslupe.Tests/Conventions) apply.
+
+repo_root="$(git rev-parse --show-toplevel)"
+
+# --- Branch blocker ---
+branch_name="$(git symbolic-ref --quiet --short HEAD || true)"
+case "$branch_name" in
+  main|staging)
+    echo "Direct commits to '$branch_name' are blocked. Create a feature branch and merge via pull request." >&2
+    exit 1
+    ;;
+esac
+
+# --- csproj/.cs XML doc check ---
+echo "Running csproj/.cs XML doc check..."
+python "$repo_root/githooks/csproj-xmldoc-check.py" || echo "WARNING: XML doc check reported findings."
+
+# --- Razor usage check (warning only) ---
+echo "Running Razor usage check..."
+python "$repo_root/githooks/razor-usage-check.py" || echo "WARNING: Razor usage check reported findings."
+
+# --- NotImplementedException/stub check (warning only in pre-commit) ---
+echo "Running stub implementation check..."
+python "$repo_root/githooks/no-notimplemented-check.py" || echo "WARNING: stub check reported findings."
+
+# --- Enum coverage check (warning only in pre-commit) ---
+echo "Running enum coverage check..."
+python "$repo_root/githooks/enum-coverage-check.py" || echo "WARNING: enum coverage check reported findings."
+
+echo "pre-commit checks finished."
