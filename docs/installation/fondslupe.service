@@ -1,0 +1,31 @@
+# Fondslupe systemd service template (Linux service operation, profile L).
+# Copy to /etc/systemd/system/fondslupe.service once (elevated, one-time), adjust the
+# operator-chosen paths, then `systemctl daemon-reload && systemctl enable fondslupe`.
+# The application itself runs unprivileged; never run it as root.
+
+[Unit]
+Description=Fondslupe - ISIN-centric holdings web service
+After=network.target
+
+[Service]
+Type=notify
+# Operator-chosen service account (unprivileged):
+User=fondslupe
+Group=fondslupe
+# Operator-chosen installation directory (package contents):
+WorkingDirectory=/opt/fondslupe
+ExecStart=/opt/fondslupe/Fondslupe.Web
+Restart=on-failure
+RestartSec=10
+# Operator-chosen data directory (database/backups), owned by the service account:
+Environment=FONDSLUPE__DataDirectory=/var/lib/fondslupe
+Environment=ASPNETCORE_ENVIRONMENT=Production
+# Hardening (the application itself stays unaware of these; loopback binding is the app default):
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fondslupe
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

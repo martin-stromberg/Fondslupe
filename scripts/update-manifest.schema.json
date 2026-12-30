@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/martin-stromberg/Fondslupe/schemas/update-manifest.schema.json",
+  "title": "Fondslupe update manifest (msTools.Updater compatible)",
+  "type": "object",
+  "required": ["schemaVersion", "productName", "version", "channel", "prerelease", "publishedAtUtc", "assets"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "string", "minLength": 1 },
+    "productName": { "type": "string", "const": "Fondslupe" },
+    "version": { "type": "string", "minLength": 1 },
+    "channel": { "type": "string", "enum": ["development", "prerelease", "stable"] },
+    "prerelease": { "type": "boolean" },
+    "publishedAtUtc": { "type": "string", "format": "date-time" },
+    "assets": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["runtimeIdentifier", "assetName", "assetUrl", "sha256", "sizeBytes"],
+        "additionalProperties": false,
+        "properties": {
+          "runtimeIdentifier": { "type": "string", "enum": ["win-x64", "linux-x64"] },
+          "assetName": { "type": "string", "minLength": 1 },
+          "assetUrl": { "type": "string", "pattern": "^https://" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "sizeBytes": { "type": "integer", "exclusiveMinimum": 0 }
+        }
+      }
+    }
+  }
+}

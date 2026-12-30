@@ -1,0 +1,44 @@
+# Release Notes — Fondslupe
+
+Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Veröffentlichung
+durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
+führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
+
+## Unveröffentlicht — Schritt 1: Auslieferungs- und Betriebsgrundgerüst mit Health
+
+### Neu
+
+- **Grundgerüst der Anwendung** (.NET `net10.0`, Blazor Server): Start ohne vorkonfigurierte
+  Secrets, idempotente und transaktionierte SQLite-Migration der Betriebsdatenhaltung,
+  anonymer `/health`-Endpunkt mit Status, Paketversion, Commit-SHA und Datenbankzustand.
+- **Loopback-only-Standardbindung** (`127.0.0.1`/`::1`, Port 5080); eine bewusste LAN-Bindung
+  erfordert eine dokumentierte Konfigurationsentscheidung und erzeugt sichtbare Warnhinweise
+  in Betriebsausgabe und Installationsdokumentation.
+- **CI mit verbindlichen Pflichtcheck-Kontexten** `pr-static-quality`, `pr-build-test`,
+  `pr-security-scan`, `pr-package-smoke`; Build, netzunabhängige Tests mit Coverage-Gate,
+  Abhängigkeits-Sicherheitsprüfung inklusive transitiver Pakete, reproduzierbare Paketierung
+  und Smoke-Ausführbarkeit.
+- **Versionierte Windows-/Linux-Pakete** (self-contained, ohne SDK auf dem Zielsystem lauffähig)
+  bereits als Artifacts in jedem Draft-PR — mit vollständiger paketinterner
+  `release-metadata.json` (Schema-Version, Produktname, Version, Commit-SHA, Build-UTC,
+  Runtime-Identifier, Paketformat, Update-Kanal) und denselben Installations-/Update-Skripten
+  wie spätere Release-Assets.
+- **`update-manifest.json`-Vertrag** (msTools.Updater-kompatibel): schema-geprüfte
+  Manifest-Kandidatenform in der Entwicklungs-CI; Generator bricht bei fehlenden oder
+  inkonsistenten Pflichtfeldern hart ab (durch Fehlerinjektionstests belegt).
+- **Release-Automation**: Pre-Release bei Merge nach `staging`, Stable-Release bei Promotion
+  nach `main` (semantic-release, conventional commits; `docs`/`chore`/`plan` ohne Versionsbump).
+- **Git-Hooks** (dokumentiert aktivierbar): Schutz geschützter Branches, Qualitätschecks
+  gegen unfertige Implementierungen.
+- **Erste Installationsanleitung** mit vollständiger Installations-/Dienstbetrieb-Matrix für
+  Windows/IIS und Linux/systemd inklusive Watchdog-Einordnung, Reverse-Proxy-/Loopback-Härtung,
+  Verifikationsprofilen W/L und redigierter Testinstanz-Fähigkeitenmatrix.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Reale Pre-Release-Erzeugung beginnt mit dem Owner-Merge dieses Milestones.
+- Reale Ausführbarkeit der Erstinstallation auf einer sauberen Testinstanz ist der
+  Endverifikation (Schritt 19) vorbehalten; die Entwicklungsverifikation auf der lokalen
+  Testinstanz (Profil W) erfolgt in diesem Schritt aus CI-Artifacts.
+- Profil L (Linux/systemd) existiert noch nicht als reale Umgebung; Linux-Nachweise entstehen
+  vorbereitend runnerbasiert in der CI.
