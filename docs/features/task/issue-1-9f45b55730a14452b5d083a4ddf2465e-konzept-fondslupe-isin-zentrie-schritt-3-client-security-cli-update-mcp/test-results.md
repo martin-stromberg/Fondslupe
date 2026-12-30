@@ -139,7 +139,7 @@ Alle neuen Proben laufen gegen den echten `WebApplicationFactory`-Host mit maxim
 | Abweichung/Probe | Regressionstest | Ergebnis |
 |------------------|-----------------|----------|
 | Reales Token als `initialize.params.protocolVersion` | `McpEndpoint_RejectsUnsupportedTokenProtocolVersion_WithoutEchoInResponseLogsOrAudit` | Bestanden: HTTP 400, Antwort exakt `CanonicalRejectionBody`, kein Token in Antwort, Trace-Log oder Audit; Audit kanonisch `/mcp/initialize` |
-| SDK-Versionsgrenze | `McpEndpoint_AcceptsExactlySdkSupportedInitializeProtocolVersions` | Bestanden: `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25` liefern HTTP 200; per-request-only `2026-07-28` wird kanonisch abgelehnt |
+| SDK-Versionsgrenze | `McpEndpoint_AcceptsExactlySdkSupportedInitializeProtocolVersions` | Bestanden: `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25` liefern HTTP 200 **mit JSON-RPC-`result` und ohne `error`** (HTTP 200 allein wäre wegen MCP-in-Band-Fehlern kein Aushandlungsnachweis); per-request-only `2026-07-28` wird kanonisch abgelehnt |
 | Reales Token als String-`id` von `ping` | `McpEndpoint_RejectsTokenShapedAndNonAsciiStringIds_WithoutEchoInResponseOrLogs` | Bestanden: HTTP 400, konstante Antwort, kein Token in Antwort/Trace/Audit |
 | U+2028/U+2029/U+0085/U+009F/U+202E als String-ids | Derselbe Test | Bestanden: jede Probe HTTP 400 mit kanonischer Konstante; gleichzeitig bleibt eine kurze ASCII-printable String-id protokollkompatibel erfolgreich |
 | Fehlende/Null-id und Notifications | `McpEndpoint_EnforcesMcpIdPresenceRules` | Bestanden: Request ohne id und `id:null` werden abgelehnt; eine Notification ohne id-Schluessel wird weiterhin korrekt akzeptiert |

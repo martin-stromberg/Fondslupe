@@ -392,7 +392,12 @@ public sealed class McpUpdateEndpointTests
                 },
             });
             var response = await PostRawMcp(http, provisioned.Token, body);
+            var responseBody = await response.Content.ReadAsStringAsync();
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            // HTTP 200 alone is not sufficient for MCP: the SDK reports unsupported protocol versions as
+            // JSON-RPC errors inside a successful transport response. A result object proves negotiation.
+            Assert.Contains("\"result\"", responseBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"error\"", responseBody, StringComparison.Ordinal);
         }
 
         var unsupported = JsonSerializer.Serialize(new
