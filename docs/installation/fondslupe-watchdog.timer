@@ -1,0 +1,14 @@
+# Fondslupe watchdog timer - runs the probe every 5 minutes.
+# Copy both watchdog files to /etc/systemd/system/, then:
+#   systemctl daemon-reload && systemctl enable --now fondslupe-watchdog.timer
+
+[Unit]
+Description=Fondslupe watchdog timer
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

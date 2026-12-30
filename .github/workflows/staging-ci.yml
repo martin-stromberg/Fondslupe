@@ -1,0 +1,186 @@
+name: Pre-Release
+
+on:
+  push:
+    branches:
+      - staging
+
+concurrency:
+  group: staging-ci
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  checks: write
+
+jobs:
+  branch-static-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Verify formatting
+        run: dotnet format Fondslupe.slnx --verify-no-changes --verbosity minimal
+
+      - name: Repository and secret hygiene scan
+        run: |
+          violations=0
+          patterns='ghp_[A-Za-z0-9]|github_pat_|-----BEGIN|C:\\Users\\|D:\\Repositories|localhost:88'
+          while IFS= read -r file; do
+            case "$file" in
+              *.png|*.jpg|*.zip|*.ico|*.dll|*.nupkg) continue ;;
+            esac
+            case "$file" in
+              # These files define the scan patterns themselves (scanning mechanism,
+              # not scanned content) - same exemption as the repository hygiene tests.
+              .github/workflows/pr-ci.yml|.github/workflows/staging-ci.yml|tests/Fondslupe.Tests/Conventions/RepositoryHygieneTests.cs) continue ;;
+            esac
+            if grep -E -i -l "$patterns" "$file" >/dev/null 2>&1; then
+              echo "::error::Hygiene violation in tracked file: $file"
+              violations=1
+            fi
+          done < <(git ls-files)
+          exit $violations
+
+  branch-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Build and test
+        run: |
+          dotnet restore Fondslupe.slnx
+          dotnet build Fondslupe.slnx --configuration Release --no-restore
+          dotnet test Fondslupe.slnx --configuration Release --no-build
+
+  branch-security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Scan for vulnerable packages (including transitive)
+        run: |
+          dotnet restore Fondslupe.slnx
+          dotnet list Fondslupe.slnx package --vulnerable --include-transitive > scan.txt 2>&1 || true
+          cat scan.txt
+          if grep -E ">.*(Critical|High)" scan.txt >/dev/null 2>&1; then
+            echo "::error::Vulnerable packages with critical/high severity detected."
+            exit 1
+          fi
+
+  branch-package-release:
+    needs: [branch-static-quality, branch-build-test, branch-security-scan]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Setup Node 24.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+
+      - name: Install release tooling dependencies
+        run: npm ci
+
+      - name: Resolve next pre-release version
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/resolve-release-version.mjs
+
+      - name: Generate release notes for update manifest
+        id: notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $json = gh api repos/${{ github.repository }}/releases/generate-notes -f tag_name="${{ steps.resolve.outputs.tag }}"
+          $notes = ($json | ConvertFrom-Json).body
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+            $notes = "Release ${{ steps.resolve.outputs.tag }}"
+          }
+          $delimiter = "NOTES_EOF_$([guid]::NewGuid().ToString('N'))"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<$delimiter"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $notes
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $delimiter
+
+      - name: Build release packages
+        shell: pwsh
+        run: ./scripts/Build-ReleasePackages.ps1 -Version "${{ steps.resolve.outputs.version }}" -UpdateChannel "prerelease"
+
+      - name: Generate update manifest
+        env:
+          RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
+          RELEASE_NOTES: ${{ steps.notes.outputs.notes }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_ASSET_DIRECTORY: ${{ github.workspace }}/artifacts
+          UPDATE_MANIFEST_PATH: artifacts/update.json
+        run: node scripts/generate-update-manifest.mjs
+
+      - name: Validate update manifest against JSON Schema
+        run: node scripts/validate-update-manifest-schema.mjs artifacts/update.json scripts/update-manifest.schema.json
+
+      - name: Publish pre-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
+          RELEASE_ASSET_PATHS: |
+            artifacts/Fondslupe-v${{ steps.resolve.outputs.version }}-win-x64.zip
+            artifacts/Fondslupe-v${{ steps.resolve.outputs.version }}-linux-x64.zip
+          RELEASE_MANIFEST_PATH: artifacts/update.json
+        run: node node_modules/semantic-release/bin/semantic-release.js
+
+  staging-branch-ci:
+    needs: [branch-static-quality, branch-build-test, branch-security-scan, branch-package-release]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Evaluate overall result
+        run: |
+          results='${{ toJson(needs) }}'
+          echo "$results"
+          failed=0
+          for job in branch-static-quality branch-build-test branch-security-scan branch-package-release; do
+            result=$(echo "$results" | python3 -c "import json,sys; print(json.load(sys.stdin)['$job']['result'])")
+            echo "$job: $result"
+            if [ "$result" != "success" ]; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::staging-branch-ci overall result is not success."
+            exit 1
+          fi
+          echo "staging-branch-ci overall result: success"

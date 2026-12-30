@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Fondslupe.Web/Fondslupe.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Fondslupe.Tests/Fondslupe.Tests.csproj" />
+  </Folder>
+</Solution>

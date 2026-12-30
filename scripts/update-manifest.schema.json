@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/martin-stromberg/Fondslupe/schemas/update-manifest.schema.json",
+  "title": "Fondslupe update.json manifest (msTools.Updater GitHub source compatible)",
+  "type": "object",
+  "required": ["version", "releaseNotes", "publishedAt", "assets"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "string", "minLength": 1 },
+    "releaseNotes": { "type": "string", "minLength": 1 },
+    "publishedAt": { "type": "string", "format": "date-time" },
+    "assets": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["platform", "runtimeIdentifier", "assetName", "assetUrl", "sha256", "sizeBytes"],
+        "additionalProperties": false,
+        "properties": {
+          "platform": { "type": "string", "enum": ["windows", "linux"] },
+          "runtimeIdentifier": { "type": "string", "enum": ["win-x64", "linux-x64"] },
+          "assetName": { "type": "string", "minLength": 1 },
+          "assetUrl": { "type": "string", "pattern": "^https://" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "sizeBytes": { "type": "integer", "exclusiveMinimum": 0 }
+        }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": ["platform", "runtimeIdentifier"],
+            "properties": {
+              "platform": { "const": "windows" },
+              "runtimeIdentifier": { "const": "win-x64" }
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": ["platform", "runtimeIdentifier"],
+            "properties": {
+              "platform": { "const": "linux" },
+              "runtimeIdentifier": { "const": "linux-x64" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# Fondslupe watchdog - systemd unit template, triggered by fondslupe-watchdog.timer.
+# Runs OUTSIDE the application process, unprivileged. Checks /health and reports the
+# result to the operator-configured control webhook receiver (failure-domain-independent).
+# The webhook URL is operator configuration and must be supplied via an environment file
+# outside this repository.
+
+[Unit]
+Description=Fondslupe watchdog - health probe and webhook report
+
+[Service]
+Type=oneshot
+User=fondslupe
+EnvironmentFile=-/etc/fondslupe/watchdog.env
+ExecStart=/bin/sh -c '\
+  body=$$(curl -fsS --max-time 10 http://127.0.0.1:5080/health 2>/dev/null) && ok=1 || ok=0; \
+  if [ "$$ok" -eq 1 ] && echo "$$body" | grep -q "\"status\":\"ok\""; then result=ok; else result=fail; fi; \
+  if [ -n "$${WATCHDOG_WEBHOOK_URL:-}" ]; then \
+    curl -fsS --max-time 10 -X POST -H "Content-Type: application/json" \
+      -d "{\"probe\":\"fondslupe-health\",\"result\":\"$$result\"}" \
+      "$${WATCHDOG_WEBHOOK_URL}" >/dev/null 2>&1 || true; \
+  fi; \
+  [ "$$result" = ok ]'

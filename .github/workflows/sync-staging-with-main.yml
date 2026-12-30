@@ -1,0 +1,40 @@
+name: Backmerge Main to Staging
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  open-backmerge-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure label exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh label create automated-backmerge --color 1D76DB --force --repo "${{ github.repository }}" || true
+
+      - name: Open backmerge PR main -> staging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing=$(gh pr list --base staging --head main --state open --json number --jq '.[0].number' --repo "${{ github.repository }}" || true)
+          if [ -n "$existing" ]; then
+            echo "Backmerge PR #$existing already open."
+            exit 0
+          fi
+          gh pr create \
+            --base staging --head main \
+            --title "chore: backmerge main into staging" \
+            --body "Automated backmerge after a stable release so staging never drifts from main." \
+            --label automated-backmerge \
+            --repo "${{ github.repository }}" || echo "Backmerge PR creation skipped (possibly no diff)."

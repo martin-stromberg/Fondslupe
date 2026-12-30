@@ -1,0 +1,229 @@
+# Installation und Betrieb — Fondslupe
+
+Diese Anleitung beschreibt die einzige unterstützte Art, Fondslupe zu installieren oder
+zu aktualisieren — identisch für Entwicklungs-CI-Artifacts und für GitHub-Release-Assets.
+Sie enthält absichtlich keine lokalen Pfade, Hostnamen, Zugänge oder Testinstanzdetails;
+alle Verzeichnisse sind Platzhalter, die der Betreiber festlegt.
+
+## Grundsätze
+
+1. **Nur versionierte Pakete.** Installation und Update erfolgen ausschließlich aus einem
+   versionierten ZIP-Paket (`Fondslupe-v<version>-<rid>.zip`) mit vollständiger
+   paketinterner `release-metadata.json`. Ad-hoc erzeugte `dotnet publish`-Kopien,
+   IDE-Ausgabeverzeichnisse oder manuell kopierte Dateibestände sind **kein** Deployment
+   und werden vom Installations-/Update-Skript abgelehnt (fehlende Metadaten).
+2. **Ein Skriptweg.** Windows und Linux verwenden dasselbe Paketlayout, dieselbe
+   Metadatenbasis, dieselbe Migrations- und Smoke-Test-Logik und dieselbe
+   Dienst-/Host-Abstraktion; das Skript liegt jedem Paket unter `install/` bei.
+3. **Datenhoheit.** Datenbank, Backups, Update-Arbeitsbereiche und Logs liegen in
+   betreiberseitig konfigurierten, vom Installationsverzeichnis getrennten beschreibbaren
+   Bereichen. Kein Pfad ist fest einprogrammiert. Die Snapshot-Historie (spätere Schritte)
+   ist der einzige nicht reproduzierbare Datenbestand — das Skript sichert die Datenbank
+   vor jedem Pakettausch und löscht niemals Datenbereiche.
+4. **Unprivilegierter Betrieb.** Einmalige installationsseitige Rechte zum Anlegen von
+   Dienst/Timer dürfen erforderlich sein; die Anwendung selbst läuft unprivilegiert und
+   besitzt keine Admin-only-Voraussetzung im Anwendungscode.
+5. **Loopback-Standard.** Die Anwendung bindet standardmäßig ausschließlich Loopback
+   (`127.0.0.1` und `::1`, Port 5080). TLS terminiert ein Reverse Proxy bzw. IIS davor.
+   Eine LAN-/Wildcard-Bindung ist ausschließlich über die ausdrückliche Konfiguration
+   `Fondslupe:BindAddresses` möglich und erzeugt einen sichtbaren Warnhinweis im
+   Betriebslog (siehe Abschnitt „Bewusste LAN-Bindung").
+
+## Paketformat und Metadatenvertrag
+
+Jedes Paket (Windows und Linux) enthält:
+
+- die self-contained Anwendung inklusive .NET-10-Laufzeit (Zielsystem braucht kein SDK),
+- `release-metadata.json` mit den Pflichtfeldern `schemaVersion`, `productName`,
+  `version`, `commitSha`, `buildUtc` (ISO-8601, UTC), `runtimeIdentifier`
+  (`win-x64`/`linux-x64`), `packageFormat` (`zip`), `updateChannel`
+  (`development`/`prerelease`/`stable`),
+- `install/Install-Fondslupe.ps1` und `install/install-fondslupe.sh`.
+
+Bei einer Veröffentlichung liegt zusätzlich **`update.json`** als eigenes Release-Asset
+vor. Das ist der verbindliche Manifest-Assetname der `msTools.Updater`-GitHub-Quelle
+(`AutoUpdateGithubSource.DefaultManifestAssetName`). Die Felder sind exakt:
+
+```json
+{
+  "version": "1.2.3",
+  "releaseNotes": "…",
+  "publishedAt": "2026-01-01T00:00:00.000Z",
+  "assets": [
+    {
+      "platform": "windows",
+      "runtimeIdentifier": "win-x64",
+      "assetName": "Fondslupe-v1.2.3-win-x64.zip",
+      "assetUrl": "https://github.com/<owner>/<repo>/releases/download/v1.2.3/Fondslupe-v1.2.3-win-x64.zip",
+      "sha256": "<64 kleine hex-zeichen>",
+      "sizeBytes": 123
+    }
+  ]
+}
+```
+
+Für Linux gilt dasselbe Asset mit `platform: linux` und `runtimeIdentifier: linux-x64`.
+`schemaVersion`, `productName`, `channel`, `prerelease` und `publishedAtUtc` gehören
+**nicht** zum Updater-Manifest; Schema-Version/Produkt/Kanal bleiben ausschließlich
+Bestandteil der paketinternen `release-metadata.json`. Die Prerelease-Eigenschaft
+ermittelt die `msTools.Updater`-GitHub-Quelle aus dem GitHub-Release selbst, nicht aus
+einem Manifestfeld.
+
+**Verbindliche Versionsentscheidung für Schritt 2:** `msTools.Updater` **0.11.0-rc.8**.
+Begründung: Diese Version zielt auf `net10.0` und ist damit zur verbindlichen
+Fondslupe-Zielplattform kompatibel; sie war in der FinanceManager-Referenzlinie als
+.NET-10-Updater-Version eingeführt und in die Hauptlinie integriert. Die neuere
+`1.0.0-rc.1` wurde ebenfalls inspiziert und hat denselben GitHub-Manifestvertrag, zielt
+aber auf `net11.0` und ist für das verbindlich auf `net10.0` festgelegte Grundgerüst
+nicht verwendbar.
+
+**Durchgeführte Vertragsverifikation (nachträgliche Korrektur, jetzt vor der
+Schritt-2-Integration festgeschrieben):** Die NuGet-Paketinhalte von `0.11.0-rc.8` und
+`1.0.0-rc.1` wurden direkt inspiziert. README und XML-Dokumentation nennen `update.json`;
+die reflektierten Typen enthalten `GithubReleaseManifest` mit `Version`, `ReleaseNotes`,
+`PublishedAt`, `Assets` sowie `GithubReleaseAsset` mit `Platform`, `RuntimeIdentifier`,
+`AssetName`, `AssetUrl`, `Sha256`, `SizeBytes`. Zusätzlich wurde ein temporärer,
+nicht committeter .NET-Prüfstand mit gefälschter GitHub-Releases-Antwort ausgeführt:
+`AutoUpdateGithubSource` las genau das oben gezeigte JSON, wählte das Windows-Asset aus
+und übernahm Version, ReleaseNotes, PublishedAt, Runtime-Identifier, Dateiname, URL,
+SHA-256 und Größe. Die FinanceManager-Referenz erzeugt dasselbe Format. Hinweis für
+Schritt 2: Die öffentliche `AutoUpdateLocalFolderSource` des Pakets erwartet bei direkter
+lokaler Deserialisierung eine abweichende `packages`-Form mit `fileName`/`uri`; der hier
+verbindliche Produktivvertrag ist daher ausdrücklich der **GitHub-Release-Vertrag** der
+`AutoUpdateGithubSource`, nicht die interne Offline-Ordnerform.
+
+Der Generator `scripts/generate-update-manifest.mjs` erzeugt diesen Vertrag und bricht
+bei fehlenden oder inkonsistenten Pflichtfeldern hart ab. Zusätzlich validiert
+`scripts/validate-update-manifest-schema.mjs` das erzeugte Manifest in der CI als echte
+JSON-Schema-Prüfung gegen `scripts/update-manifest.schema.json` (AJV, Draft 2020-12,
+inklusive `date-time`-Formatprüfung). Die Entwicklungs-CI erzeugt eine schema-geprüfte
+Kandidatenform desselben `update.json`-Vertrags; ihre Download-URLs sind Build-Kandidaten
+und keine echten Release-Nachweise. In den realen Release-Workflows werden die
+Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
+`releaseNotes` eingebettet.
+
+### npm-Sicherheitsbefund des Release-Toolings (Stand 2026-12-30)
+
+Die Release-Automation ist vollständig eine Entwicklungs-/CI-Abhängigkeit; `npm audit --omit=dev`
+meldet für produktiv installierte Abhängigkeiten keine Befunde. Im vollständigen
+Release-Tooling-Baum wurden ursprünglich 27 Befunde (23 moderate, 4 high) gemeldet. Die direkte
+`ajv`-Abhängigkeit wurde risikoarm von 8.17.1 auf 8.18.0 aktualisiert; 8.18.0 ist die erste
+Version, die die betreffende `$data`-ReDoS-Beobachtung schließt, und wurde am 2026-02-14
+veröffentlicht, also außerhalb der Sieben-Tage-Schutzfrist. Danach verbleiben
+26 Befunde (22 moderate, 4 high, 0 critical).
+
+Die verbleibenden Befunde liegen überwiegend in der von `semantic-release` beziehungsweise
+`@semantic-release/npm` eingebundenen gebündelten `npm`-Laufzeit (`tar`, `promzard`,
+`minimatch`/`glob`, `pacote`/`sigstore` und npm-interne Pakete). `npm audit fix` wurde
+ausgeführt, konnte diese gebündelten Abhängigkeiten aber nicht automatisch aktualisieren.
+Die von npm angebotene Gesamtbehebung erfordert `--force` beziehungsweise breaking
+Major-Wechsel (unter anderem den audit-seitig vorgeschlagenen, nicht vorwärtskompatiblen
+`semantic-release`-Zielstand) und wird deshalb hier bewusst nicht erzwungen. Eine Major-
+Erneuerung der semantic-release-Kette ist ein separater, mit Release-Prozessnachweisen
+zu planender Schritt; bis dahin ist dieser Restbefund nicht als produktiver
+Dependency-Nachweis, sondern als triagierter Release-Tooling-Befund zu lesen und bei
+jedem Dependency-Update erneut zu prüfen.
+
+## Installations-/Dienstbetrieb-Matrix
+
+| Betriebsform | Artefaktform | Start/Neustart | Daten-/Logschreibpfade abstrakt | Update-/Rückkehrweg | Watchdog-Mechanismus | Reverse-Proxy/Loopback-Härtung | Smoke-Tests |
+|---|---|---|---|---|---|---|---|
+| Windows/IIS | Self-contained `win-x64`-ZIP mit Paketmetadaten, Installations-/Update-Skript (`install/Install-Fondslupe.ps1`), betrieben über das ASP.NET Core Module (ANCM, in-process) hinter einer IIS-Site | Kontrollierter Stop/Start des zugeordneten Anwendungspools über die Host-Abstraktion des Skripts (kein pauschaler w3wp-Eingriff); das Skript stoppt vor dem Pakettausch und startet danach | Betreiberseitig konfigurierte, vom Installationsverzeichnis getrennte beschreibbare Bereiche für Datenbank, Backups, Update-Arbeitsverzeichnisse und Logs; wirksam über `Fondslupe:DataDirectory` (wird vom Skript in `appsettings.Production.json` persistiert) | Update stoppt kontrolliert, sichert Datenbank/Konfiguration, ersetzt das Paket, migriert implizit beim Start, prüft `/health`; bei Fehlschlag dokumentierte automatische Rückkehr auf das zuletzt funktionierende Paket mit dem zuvor geprüften Backup | Geplanter Windows-Task (Aufgabenplanung) außerhalb des Anwendungsprozesses, unprivilegiert; prüft periodisch `GET <loopback-oder-https-url>/health` und meldet das Ergebnis an den betreiberseitigen Kontroll-Webhook; Vorlage und Einrichtung: Abschnitt „Watchdog" | Standardmäßig Loopback bzw. nur ausdrücklich dokumentierte private Bindung; IIS/Reverse-Proxy terminiert TLS und leitet an die interne Bindung weiter; keine ungewollte Wildcard-Exposition (die Anwendung bindet ohne ausdrückliche Konfiguration nie an `0.0.0.0`/`::`) | `/health` (Status+Version), Paketversion aus `release-metadata.json`, Datenbankmigration (Migrationstabelle), Probe-Frische ab Schritt 10, Scope-Negativprobe ab Schritt 3, Restart-Nachweis (Stop/Start-Zyklus mit erneuter Health-Prüfung) |
+| Linux-Dienstbetrieb | Self-contained `linux-x64`-ZIP mit Paketmetadaten, Installations-/Update-Skript (`install/install-fondslupe.sh`), systemd-Service-Vorlage `docs/installation/fondslupe.service` | Kontrollierter `systemctl stop/start fondslupe` über die Dienstabstraktion des Skripts | Betreiberseitig konfigurierte, service-account-besitzende Bereiche für Datenbank, Backups, Update-Arbeitsverzeichnisse und Logs außerhalb des Paketverzeichnisses; wirksam über `Fondslupe:DataDirectory` | Update stoppt den Dienst kontrolliert, sichert, ersetzt das Paket, migriert beim Start, prüft `/health`; bei Fehlschlag dokumentierte automatische Rückkehr auf das zuletzt funktionierende Paket mit Backup | systemd-Timer außerhalb des Anwendungsprozesses, unprivilegierter Lauf; prüft periodisch `/health` über Loopback/HTTPS und meldet an den Kontroll-Webhook; Vorlage `docs/installation/fondslupe-watchdog.{service,timer}` | Standardmäßig Loopback; optionaler TLS-terminierender Reverse Proxy (nginx/Apache) mit Forwarded-Headers und vertrauenswürdiger Proxy-Konfiguration; keine ungewollte Wildcard-Exposition | dieselben Smoke-Tests wie Windows/IIS |
+
+## Verifikationsprofile
+
+Für die Endverifikation sind zwei abstrakt bezeichnete Profile vorgesehen
+(Details in `verification-profiles.md`):
+
+- **Profil W** — Windows-`win-x64`-Artefakt unter Windows/IIS,
+- **Profil L** — Linux-`linux-x64`-Artefakt im systemd-Dienstbetrieb.
+
+Beide Profile erhalten frische Installations-, Neustart-, Update-Rückkehr-, Reverse-Proxy/Loopback-,
+Watchdog- und Smoke-Nachweise. Die langen Kalendergatter späterer Schritte laufen auf genau einem
+vorher benannten Primärprofil; das andere Profil erbringt dieselben Installations- und
+Betriebs-Smoke-Nachweise, ohne die Kalenderzeit zu wiederholen.
+
+## Erstinstallation — Windows/IIS (Profil W)
+
+Voraussetzungen: IIS mit installiertem ASP.NET Core Module (ANCM), eine leere Site mit
+zugeordnetem Anwendungspool; keine .NET-Laufzeitinstallation erforderlich (self-contained).
+
+1. Paket bereitstellen: entweder das versionierte CI-Artifact des Draft-PR herunterladen
+   (Entwicklungsverifikation) oder das Release-Asset eines GitHub-Releases verwenden.
+2. Skript ausführen (unprivilegierte Ausführung genügt, solange Site/Pool bereits existieren;
+   Pool-Stop/Start kann einmalig erhöhte Rechte erfordern):
+
+   ```powershell
+   .\Install-Fondslupe.ps1 `
+       -PackagePath <pfad-zum>\Fondslupe-v<version>-win-x64.zip `
+       -InstallRoot <installationsverzeichnis> `
+       -DataDirectory <datenverzeichnis> `
+       -AppPoolName <anwendungspool-name> `
+       -HealthUrl http://127.0.0.1:<site-port>/health
+   ```
+
+3. Das Skript validiert das Paket, stoppt den Pool, sichert die Datenbank (sofern vorhanden),
+   ersetzt die Anwendungsdateien, schreibt `appsettings.Production.json` mit dem
+   Datenverzeichnis, startet den Pool und raucht `/health` ein. Bei Fehlschlag kehrt es zum
+   vorherigen Paket zurück.
+4. Prüfen: `GET <site-url>/health` antwortet mit `status: ok` und der Paketversion.
+
+Hinweis zur IIS-Einordnung: unter ANCM (in-process) bestimmt die IIS-Site die Bindung; die
+Kestrel-Loopback-Standardkonfiguration der Anwendung greift dann nicht. Die Härtung entsteht
+durch die Site-Bindung (Loopback bzw. reverse-proxy-intern) — niemals eine öffentliche
+Wildcard-Bindung ohne TLS-terminierenden Proxy.
+
+## Erstinstallation — Linux/systemd (Profil L)
+
+1. Paket bereitstellen (CI-Artifact oder Release-Asset, `linux-x64`).
+2. Service-Konto und Verzeichnisse einmalig anlegen (erhöhte Rechte, einmalig):
+   systemd-Unit aus `docs/installation/fondslupe.service` nach `/etc/systemd/system/`
+   kopieren und Pfade darin an die betreiberseitigen Verzeichnisse anpassen.
+3. Installation/Update unprivilegiert:
+
+   ```bash
+   ./install-fondslupe.sh \
+       --package Fondslupe-v<version>-linux-x64.zip \
+       --install-root <installationsverzeichnis> \
+       --data-dir <datenverzeichnis> \
+       --unit-name fondslupe \
+       --health-url http://127.0.0.1:5080/health
+   ```
+
+4. Prüfen: `curl http://127.0.0.1:5080/health` → `status: ok`; `systemctl status fondslupe`.
+
+## Bewusste LAN-Bindung (Ausnahme, niemals Standard)
+
+Die Anwendung bindet ohne Konfiguration ausschließlich Loopback. Eine LAN-Bindung ist
+ausschließlich eine dokumentierte Betreiberentscheidung:
+
+1. `Fondslupe:BindAddresses` in `appsettings.Production.json` ausdrücklich setzen
+   (z. B. `http://<adresse>:5080`).
+2. Der Start erzeugt einen sichtbaren Warnhinweis in Betriebslog und Konsole
+   („WARNING: Fondslupe is configured to bind to non-loopback addresses …").
+3. Die Entscheidung muss betreiberseitig dokumentiert werden (Zweck, Netzbereich,
+   Absicherung). TLS ist weiterhin einem Reverse Proxy vorbehalten.
+4. Eine Installationsprüfung kontrolliert Konfiguration und tatsächliche Listener
+   (`ss -ltn` bzw. `netstat`) — die CI führt dieselbe Prüfung für das Linux-Artefakt
+   automatisiert aus.
+
+## Watchdog
+
+Der Watchdog ist bewusst **kein** Bestandteil des Anwendungsprozesses:
+
+- **Windows:** geplanter Task (Aufgabenplanung), unprivilegiert, führt ein kleines
+  Prüfskript aus: `GET <health-url>`; bei Nicht-`ok` oder Timeout Meldung an den
+  betreiberseitigen Kontroll-Webhook (fehlerdomänenunabhängiger Empfänger).
+- **Linux:** systemd-Timer mit eigener Unit gleicher Logik
+  (Vorlagen `fondslupe-watchdog.service`/`.timer` in diesem Verzeichnis).
+
+Intervall-Empfehlung: 5 Minuten, Alarmtoleranz 2 aufeinanderfolgende Fehlschläge.
+Der Webhook-Nachweis und die Fehlerdomänenunabhängigkeit werden in Schritt 10
+(Betriebsüberwachung) endverifiziert; die hier gelieferten Vorlagen sind die
+vorbereitende Betriebsgrundlage.
+
+## Deinstallation/Rückbau
+
+Anwendungspool/Dienst stoppen, Installationsverzeichnis entfernen. Das Datenverzeichnis
+enthält die Snapshot-Historie und wird niemals automatisch gelöscht.
