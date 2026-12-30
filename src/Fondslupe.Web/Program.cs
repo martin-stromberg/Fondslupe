@@ -1,11 +1,37 @@
 using Fondslupe.Web.Components;
 using Fondslupe.Web.Infrastructure;
+using Fondslupe.Web.Updating;
+using msTools.Updater;
 
 var builder = WebApplication.CreateBuilder(args);
+
+var dataDirectory = FondslupePaths.ResolveDataDirectory(builder.Configuration, builder.Environment.ContentRootPath);
+var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirectory);
+UpdateWorkspace.EnsureWritable(updateSettings.WorkspaceDirectory);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddSingleton<DatabaseInitializer>();
+builder.Services.AddSingleton<DatabaseBackupService>();
+builder.Services.AddSingleton<UpdateHistoryStore>();
+builder.Services.AddSingleton(updateSettings);
+builder.Services.AddSingleton<SelfUpdateCoordinator>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHostedService<SelfUpdateHostedService>();
+
+builder.UseAutoUpdate(cfg =>
+{
+    cfg.DisableHostedServices()
+        .UseGithubSource(UpdateConfiguration.ExpectedRepositoryOwner, UpdateConfiguration.ExpectedRepositoryName)
+        .WithDownloadPath(updateSettings.WorkspaceDirectory)
+        .WithUpdateUnitName("fondslupe-update");
+
+    if (updateSettings.AllowPrereleaseUpdates)
+    {
+        cfg.EnablePrereleaseUpdates();
+    }
+});
+builder.Services.AddSingleton<IUpdateOrchestration, UpdateOrchestrationService>();
 
 var bindAddresses = NetworkBinding.ResolveBindAddresses(builder.Configuration);
 if (!NetworkBinding.IsRunningUnderIIS())
@@ -32,6 +58,7 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 // Operational database: created/migrated before the first request is served.
 // A failure here is fatal on purpose - the service must not appear healthy without its store.
 app.Services.GetRequiredService<DatabaseInitializer>().Initialize();
+app.Services.GetRequiredService<UpdateHistoryStore>().SaveSettingsSnapshot(updateSettings, DateTimeOffset.UtcNow);
 
 app.MapGet("/health", (DatabaseInitializer database, IWebHostEnvironment environment) =>
 {

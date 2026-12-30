@@ -24,13 +24,7 @@ public sealed class DatabaseInitializer
     /// <summary>Gets the effective data directory (configuration or default below the content root).</summary>
     public string GetDataDirectory()
     {
-        var configured = _configuration["Fondslupe:DataDirectory"];
-        if (!string.IsNullOrWhiteSpace(configured))
-        {
-            return Path.GetFullPath(configured);
-        }
-
-        return Path.GetFullPath(Path.Combine(_environment.ContentRootPath, "data"));
+        return FondslupePaths.ResolveDataDirectory(_configuration, _environment.ContentRootPath);
     }
 
     /// <summary>Gets the full path of the SQLite database file.</summary>
@@ -67,7 +61,7 @@ public sealed class DatabaseInitializer
     /// <summary>Opens a new connection to the operational database.</summary>
     public SqliteConnection OpenConnection()
     {
-        return new SqliteConnection($"Data Source={GetDatabasePath()}");
+        return new SqliteConnection($"Data Source={GetDatabasePath()};Pooling=False");
     }
 
     private void ApplyMigrations(SqliteConnection connection)
@@ -91,6 +85,30 @@ public sealed class DatabaseInitializer
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                """),
+            (2, "0002-update-orchestration", """
+                CREATE TABLE IF NOT EXISTS update_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS update_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_utc TEXT NOT NULL,
+                    trigger_kind TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    library_result_code TEXT NOT NULL,
+                    application_error_code TEXT NULL,
+                    message TEXT NOT NULL,
+                    available_version TEXT NULL,
+                    details_json TEXT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_update_history_occurred ON update_history (occurred_utc);
+                CREATE INDEX IF NOT EXISTS ix_update_history_trigger_operation ON update_history (trigger_kind, operation, occurred_utc);
                 """),
         };
 
