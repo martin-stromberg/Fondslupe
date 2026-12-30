@@ -111,3 +111,23 @@ Begründung: Schritt 3 führt keine grafische UI ein. Die Abnahme betrifft CLI, 
 - AK 3.16: Update zwischen zwei echten aufeinanderfolgenden Pre-Releases über MCP einschließlich Backup, kontrolliertem Neustart, Health-/Versionsnachweis und erhaltener Konfiguration/Clients/Auditdaten.
 
 Beide Punkte sind im projektweiten `pending-verification.md` registriert und dürfen nicht als lokal abgeschlossen behauptet werden.
+
+## Korrektur Abnahme-Durchlauf 1 (Abweichungen 1 und 2)
+
+Nachbefund der unabhaengigen Abnahme in `docs/projects/task/.../acceptance-schritt-3.md`. Zusammenfassung der neuen Regressionstests (alle in `tests/Fondslupe.Tests/Security/McpUpdateEndpointTests.cs`, Host mit maximalem Trace-Logging und vollstaendiger Log-Mitschnitt-Zaehlung):
+
+| Probe | Test | Ergebnis |
+|-------|------|----------|
+| Tokenfoermiger Toolname MIT Zeilenumbruch plus FORGED-LOG-LINE | `McpEndpoint_RejectsTokenShapedToolNameWithNewline_WithoutEchoInResponseLogsOrAudit` | Bestanden: HTTP 400, Antwort ist exakt die kanonische Konstante, Token und FORGED-LOG-LINE weder in Antwort noch in Log-Mitschnitt noch Audit; Audit kanonisch `/mcp/tools/unknown` |
+| Unbekannte tokenfoermige Methode | `McpEndpoint_RejectsUnknownTokenShapedMethod_WithoutEchoInResponseLogsOrAudit` | Bestanden, Audit `/mcp/unknown-method` |
+| Bekannte Methode mit injektionsgefaehrdeten Parameternamen/-werten | `McpEndpoint_RejectsInjectionShapedToolArguments_WithoutEchoInResponseLogsOrAudit` | Bestanden: sowohl tokenfoermiger Argumentname als auch String statt int fuer `limit` werden kanonisch abgelehnt |
+| Oversized Body >64 KiB mit Token am Ende | `McpEndpoint_RejectsOversizedEnvelope_WithoutEchoInResponseLogsOrAudit` | Bestanden, Audit `/mcp/oversized-json-rpc` |
+| initialize mit Token in clientInfo.name | `McpEndpoint_InitializeWithTokenInClientInfo_LeavesNoEchoInResponseOrLogs` | Bestanden: Guard kanonisiert clientInfo vor dem SDK; selbst bei Trace-Logging kein Echo |
+| initialize mit Token in capabilities | `McpEndpoint_InitializeWithTokenInCapabilities_LeavesNoEchoInResponseOrLogs` | Bestanden (empirisch: SDK spiegelt capabilities nie) |
+| Funktionsregression nach Ablehnungen | `McpEndpoint_ValidSessionAfterRejections_StillWorks` | Bestanden |
+| Paritaet History-Limit 0/201/-5 | `McpAndHttp_HistoryLimitValidation_ShareTheSameErrorSemantics` | Bestanden: MCP IsError mit `INVALID_HISTORY_LIMIT`, HTTP 400 mit `INVALID_HISTORY_LIMIT`; gueltiger Wert weiter erfolgreich |
+| Paritaet confirmDowntime:false | `McpAndHttp_DowntimeConfirmation_ShareTheSameErrorSemantics` | Bestanden: MCP IsError mit `DOWNTIME_CONFIRMATION_REQUIRED`, HTTP 400 identisch; keine Installation ausgeloest |
+
+Nicht-vakouso-Nachweis der Log-Assertionen: Der Testhost erzwingt `Logging:LogLevel:Default=Trace` und registriert einen alle formatierten Logmeldungen mitschneidenden Provider; `AssertNoLogLeak` schlaegt fehl, wenn der Mitschnitt leer ist, und die initialize-Proben beweisen, dass SDK-Meldungen der Kategorie `ModelContextProtocol.Server.McpServer` tatsaechlich im Mitschnitt landen (vorangegangene Analyseprobe mit unkorrigiertem Stand zeigte dort das Token dreimal).
+
+Gesamtlauf nach der Korrektur: `dotnet test Fondslupe.slnx --configuration Release`: **123/123 bestanden, 0 Fehler** (zuvor 114). `npm run test:release`: **22/22**. `dotnet format --verify-no-changes`: sauber.

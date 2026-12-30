@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Fondslupe.Web.Updating;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace Fondslupe.Web.Security;
@@ -35,20 +36,28 @@ public sealed class FondslupeUpdateMcpTools(IUpdateOrchestration orchestration)
     {
         if (!confirmDowntime)
         {
-            throw new InvalidOperationException("confirmDowntime must be true before an update can be triggered.");
+            // Same validation contract as the HTTP API: McpException messages are propagated into the
+            // tool error result by design, so the machine-readable code survives the MCP error hull.
+            throw new McpException("DOWNTIME_CONFIRMATION_REQUIRED: confirmDowntime must be true before an update can be triggered.");
         }
 
         return orchestration.RunManualAsync();
     }
 
     /// <summary>Reads newest-first persistent update history.</summary>
-    /// <param name="limit">Maximum number of entries; values outside 1-200 are clamped.</param>
+    /// <param name="limit">Maximum number of entries; must be an integer between 1 and 200, exactly as over HTTP.</param>
     /// <returns>Newest-first update history entries.</returns>
     [McpServerTool(Name = "update.history", ReadOnly = true, UseStructuredContent = true)]
     [Description("Reads newest-first persistent Fondslupe update history.")]
-    public IReadOnlyList<UpdateHistoryEntry> GetHistory([Description("Maximum entries, clamped to 1-200.")] int limit = 100)
+    public IReadOnlyList<UpdateHistoryEntry> GetHistory([Description("Maximum entries, integer between 1 and 200.")] int limit = 100)
     {
-        var effectiveLimit = Math.Clamp(limit, 1, 200);
-        return orchestration.GetHistory(effectiveLimit);
+        if (limit < 1 || limit > 200)
+        {
+            // Same validation contract as the HTTP API: reject instead of silently clamping, with the
+            // same machine-readable error code carried inside the propagated McpException message.
+            throw new McpException("INVALID_HISTORY_LIMIT: limit must be an integer between 1 and 200.");
+        }
+
+        return orchestration.GetHistory(limit);
     }
 }

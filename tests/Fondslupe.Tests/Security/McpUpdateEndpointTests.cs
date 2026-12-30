@@ -164,6 +164,263 @@ public sealed class McpUpdateEndpointTests
         Assert.Contains(audit, e => e.Surface == "mcp" && e.Outcome == "allowed");
     }
 
+    [Fact]
+    public async Task McpEndpoint_RejectsTokenShapedToolNameWithNewline_WithoutEchoInResponseLogsOrAudit()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+        var injected = provisioned.Token + "\nFORGED-LOG-LINE";
+
+        var body = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "tools/call",
+            @params = new { name = injected, arguments = new { } },
+        });
+        var response = await PostRawMcp(http, provisioned.Token, body);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+        Assert.DoesNotContain(provisioned.Token, responseBody);
+        Assert.DoesNotContain("FORGED-LOG-LINE", responseBody);
+
+        var audit = host.Clients.GetAuditEvents();
+        Assert.Contains(audit, e => e is { Surface: "mcp", Endpoint: "/mcp/tools/unknown", ClientName: "agent" });
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(audit));
+        Assert.DoesNotContain("FORGED-LOG-LINE", JsonSerializer.Serialize(audit));
+
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_RejectsUnknownTokenShapedMethod_WithoutEchoInResponseLogsOrAudit()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+        var injected = "rpc." + provisioned.Token + "\nFORGED-LOG-LINE";
+
+        var body = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 7, method = injected });
+        var response = await PostRawMcp(http, provisioned.Token, body);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+        Assert.DoesNotContain(provisioned.Token, responseBody);
+
+        var audit = host.Clients.GetAuditEvents();
+        Assert.Contains(audit, e => e is { Surface: "mcp", Endpoint: "/mcp/unknown-method", ClientName: "agent" });
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(audit));
+
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_RejectsInjectionShapedToolArguments_WithoutEchoInResponseLogsOrAudit()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        // Probe A: attacker-controlled argument NAME on a schema-valid tool.
+        var bodyA = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "tools/call",
+            @params = new { name = "update.history", arguments = new Dictionary<string, object?> { [provisioned.Token + "\nFORGED-LOG-LINE"] = 5 } },
+        });
+        // Probe B: typed parameter violated with a token-shaped string value.
+        var bodyB = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 2,
+            method = "tools/call",
+            @params = new { name = "update.history", arguments = new Dictionary<string, object?> { ["limit"] = provisioned.Token } },
+        });
+
+        foreach (var body in new[] { bodyA, bodyB })
+        {
+            var response = await PostRawMcp(http, provisioned.Token, body);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+            Assert.DoesNotContain(provisioned.Token, responseBody);
+        }
+
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(host.Clients.GetAuditEvents()));
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_RejectsOversizedEnvelope_WithoutEchoInResponseLogsOrAudit()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var padding = new string('A', 70 * 1024);
+        var body = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "tools/list",
+            @params = new { padding, marker = provisioned.Token },
+        });
+        Assert.True(body.Length > 64 * 1024);
+
+        var response = await PostRawMcp(http, provisioned.Token, body);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+        Assert.DoesNotContain(provisioned.Token, responseBody);
+
+        var audit = host.Clients.GetAuditEvents();
+        Assert.Contains(audit, e => e is { Surface: "mcp", Endpoint: "/mcp/oversized-json-rpc", ClientName: "agent" });
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(audit));
+
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_InitializeWithTokenInCapabilities_LeavesNoEchoInResponseOrLogs()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var body = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "initialize",
+            @params = new
+            {
+                protocolVersion = "2025-03-26",
+                capabilities = new { experimental = new { x = provisioned.Token } },
+                clientInfo = new { name = "probe-client", version = "1.0" },
+            },
+        });
+        var response = await PostRawMcp(http, provisioned.Token, body);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain(provisioned.Token, responseBody);
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_InitializeWithTokenInClientInfo_LeavesNoEchoInResponseOrLogs()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var body = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "initialize",
+            @params = new
+            {
+                protocolVersion = "2025-03-26",
+                capabilities = new { },
+                clientInfo = new { name = provisioned.Token, version = "1.0" },
+            },
+        });
+        var response = await PostRawMcp(http, provisioned.Token, body);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain(provisioned.Token, responseBody);
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_ValidSessionAfterRejections_StillWorks()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var rejected = await PostRawMcp(http, provisioned.Token, JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "resources/list" }));
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+
+        await using var client = await CreateMcpClient(http, provisioned.Token);
+        var status = await client.CallToolAsync("update.status", new Dictionary<string, object?>());
+        Assert.NotEqual(true, status.IsError);
+    }
+
+    [Fact]
+    public async Task McpAndHttp_HistoryLimitValidation_ShareTheSameErrorSemantics()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+        await using var client = await CreateMcpClient(http, provisioned.Token);
+
+        foreach (var limit in new[] { 0, 201, -5 })
+        {
+            var mcpResult = await client.CallToolAsync("update.history", new Dictionary<string, object?> { ["limit"] = limit });
+            Assert.Equal(true, mcpResult.IsError);
+            Assert.Contains("INVALID_HISTORY_LIMIT", JsonSerializer.Serialize(mcpResult));
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/update/history?limit=" + limit);
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", provisioned.Token);
+            var httpResponse = await http.SendAsync(request);
+            Assert.Equal(HttpStatusCode.BadRequest, httpResponse.StatusCode);
+            Assert.Contains("INVALID_HISTORY_LIMIT", await httpResponse.Content.ReadAsStringAsync());
+        }
+
+        var validResult = await client.CallToolAsync("update.history", new Dictionary<string, object?> { ["limit"] = 20 });
+        Assert.NotEqual(true, validResult.IsError);
+    }
+
+    [Fact]
+    public async Task McpAndHttp_DowntimeConfirmation_ShareTheSameErrorSemantics()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+        await using var client = await CreateMcpClient(http, provisioned.Token);
+
+        var mcpResult = await client.CallToolAsync("update.apply", new Dictionary<string, object?> { ["confirmDowntime"] = false });
+        Assert.Equal(true, mcpResult.IsError);
+        Assert.Contains("DOWNTIME_CONFIRMATION_REQUIRED", JsonSerializer.Serialize(mcpResult));
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/update/apply");
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", provisioned.Token);
+        request.Content = JsonContent.Create(new { confirmDowntime = false });
+        var httpResponse = await http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, httpResponse.StatusCode);
+        Assert.Contains("DOWNTIME_CONFIRMATION_REQUIRED", await httpResponse.Content.ReadAsStringAsync());
+
+        Assert.Equal(0, host.Updater.InstallCalls);
+    }
+
+    private static void AssertNoLogLeak(UpdateApiTestHost host, string token)
+    {
+        var logs = host.Logs.Snapshot();
+        // Non-vacuous: the pipeline really captured server logs.
+        Assert.NotEmpty(logs);
+        Assert.DoesNotContain(logs, entry => entry.Contains(token, StringComparison.Ordinal));
+        Assert.DoesNotContain(logs, entry => entry.Contains("FORGED-LOG-LINE", StringComparison.Ordinal));
+    }
+
+    private static async Task<HttpResponseMessage> PostRawMcp(HttpClient http, string token, string jsonBody)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp");
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        request.Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json");
+        return await http.SendAsync(request);
+    }
+
     private static async Task<McpClient> CreateMcpClient(HttpClient http, string token)
     {
         var transport = new HttpClientTransport(

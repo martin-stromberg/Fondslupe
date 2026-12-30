@@ -60,6 +60,32 @@ Keine offenen Planfragen.
 | 3.15 | Extern offen | Nicht lokal beweisbar; in projektweitem `pending-verification.md` registriert. |
 | 3.16 | Extern offen | Nicht lokal beweisbar; erfordert zwei echte aufeinanderfolgende Pre-Releases und eine reale Testinstanz; in `pending-verification.md` registriert. |
 
+## Korrekturen nach unabhaengiger Abnahme (Durchlauf 1)
+
+### Abweichung 1 (hoch): MCP-SDK spiegelte unbekannte Methoden-/Werkzeugnamen ungefiltert
+
+**SDK-Analyse (ModelContextProtocol.AspNetCore/Core 2.5.0, fixiert in `src/Fondslupe.Web/Fondslupe.Web.csproj:17`):** Statische Stringanalyse der Bibliothek plus empirische Proben gegen den Testhost ergaben vier konkrete Echo-/Spiegelpfade:
+
+1. Unbekannte JSON-RPC-Methoden werden in der JSON-RPC-Fehlerantwort wortwortlich uebernommen (`' <angriffswert>' is not available.`) und im Request-Handler-Log mitgeschnitten.
+2. Unbekannte Werkzeugnamen werden in der tools/call-Fehlerhuelle und im Log wortwortlich uebernommen.
+3. Nicht parsebare Rohmeldungen kann das SDK in Logmeldungen der Form `transport message parsing failed. Message: '{Message}'` ungefiltert ausgeben; eingebettete Zeilenumbrueche erzeugen eigenstaendige gefälschte Logzeilen.
+4. **Zusaetzlich waehrend der Korrektur empirisch gefunden:** Das SDK baut `clientInfo.name`/`version` aus dem initialize-Handshake in seinen sessionbezogenen Endpunktnamen ein und praegt diesen nahezu jedem folgenden Logeintrag auf - bereits auf **Information**-Level. Ein tokenfoermiger clientInfo-Name haette sich damit auch ohne jede Fehlfunktion ueber die gesamte Session in den Serverlogs niedergelassen. `capabilities`-Inhalte werden dagegen nachweislich niemals gespiegelt (empirische Probe).
+
+**Korrektur (defense in depth, zwei Schichten):**
+
+- Schicht 1 - strikte Allowlist vor dem SDK-Dispatch (`src/Fondslupe.Web/Security/McpJsonRpcGuard.cs`, verdrahtet in `src/Fondslupe.Web/Program.cs` im MCP-Middleware-Guard): Jeder POST-Body unter `/mcp` wird vor dem Dispatch vollstaendig geparst und validiert. Erlaubt sind exakt die Methoden `initialize`, `ping`, `tools/list`, `tools/call` und `notifications/initialized`; tools/call nur mit den exakt vier bekannten Werkzeugnamen und ausschliesslich schema-konformen Argumenten (Name und JSON-Typ jedes Arguments; `update.status`/`update.check` ohne jede Argumente, `confirmDowntime` nur boolesch, `limit` nur ganzzahlig). Zusaetzlich werden saemtliche Strings und Property-Namen des Envelopes auf C0-Control-Zeichen/DEL geprueft (toetet Logzeilen-Spaltung und Escape-Injektion unabhaengig vom SDK-Verhalten), ids auf Zahl oder printable String mit Laengenobergrenze beschraenkt, und oversized (>64 KiB) oder nicht parsebare Umschlaege vollstaendig abgelehnt, weil unvalidierte Bytes den Griffbereich der Inspektion uebersteigen wuerden. Jede Ablehnung wird mit HTTP 400 und einer **konstanten** kanonischen JSON-RPC-Fehlerantwort beantwortet, die kein einziges angreiferkontrolliertes Byte enthalten kann; der SQLite-Auditpfad bleibt unveraendert kanonisiert (`/mcp/tools/unknown`, `/mcp/unknown-method`, `/mcp/oversized-json-rpc`, `/mcp/invalid-json-rpc`). `notifications/cancelled` und `notifications/progress` sind bewusst nicht in der Allowlist: Das SDK protokolliert den freien Abbruchgrund (`Reason`) wortwortlich; beide Notifications sind optionale Protokollkonvenienzen, keine Handshake-Anforderungen.
+- Schicht 2 - Kanonisierung statt Vertrauen in den Restpfad: Fuer die zwingend freiformen initialize-`clientInfo`-Felder reicht Ablehnung nicht aus (legitime Clients haben eigene Namen). Der Guard **ersetzt** daher clientInfo vor dem Dispatch durch konstante Werte (`fondslupe-mcp-client`/`redacted`), sodass der einzige bekannte verbleibende SDK-Spiegelpfad (Endpunktname in Logs) keinen Angreiferinput mehr erhaelt; der Server verwendet clientInfo fuer keine Entscheidung, der Protokollfluss bleibt intakt. Verbleibendes, dokumentiertes Restecho: die JSON-RPC-`id` wird protokollzwingend in der eigenen Antwort des jeweiligen Clients reflektiert - sie ist durch die Guard-Regeln printable, kontrollzeichenfrei und laengenbegrenzt und entsteht ausschliesslich im eigenen Antwortkanal des Senders, nicht in Datenbank oder Audit.
+
+**Regressionstests:** neun neue Tests in `McpUpdateEndpointTests.cs` (siehe test-results.md Korrekturabschnitt), inklusive expliziter Nicht-Enthaltens-Assertionen fuer Antwort, vollstaendigem Trace-Level-Serverlog-Mitschnitt und Audit. Keine Funktionsregression: initialize, tools/list und alle vier tools/call-Pfade bleiben unveraendert gruen.
+
+### Abweichung 2 (niedrig): HTTP/MCP-Fehlersemantik divergierte
+
+- `update.history` klemmte `limit` still auf 1-200; jetzt wirft das MCP-Werkzeug bei Werten ausserhalb 1-200 eine `McpException` mit dem HTTP-identischen maschinellen Code `INVALID_HISTORY_LIMIT` - die SDK-Dokumentation garantiert, dass `McpException.Message` in das Tool-Fehlerergebnis propagiert wird, und der Paritaetstest beweist das Verhalten (`FondslupeUpdateMcpTools.cs:62-71`).
+- `update.apply` mit `confirmDowntime:false` warf eine generische `InvalidOperationException`; jetzt `McpException` mit `DOWNTIME_CONFIRMATION_REQUIRED`, derselbe fachliche Code wie HTTP (`FondslupeUpdateMcpTools.cs:36-44`).
+- Beide Pfade werden jetzt von identischen Paritaetstests mit identischen Erwartungen geprueft (`McpAndHttp_HistoryLimitValidation_ShareTheSameErrorSemantics`, `McpAndHttp_DowntimeConfirmation_ShareTheSameErrorSemantics`).
+
+Die HTTP-Validierung selbst war bereits korrekt und ist unveraendert; MCP nutzt jetzt dieselben fachlichen Regeln und denselben Fehlercode-Vertrag.
+
 ## Abweichungen und bewusste Grenzen
 
 - Die eigentliche Prozessbeendigung und Installation wird im lokalen Security-E2E nicht real ausgeführt. Das ist bewusst: Ein echter Selbstneustart würde den Testhost zerstören. Die realen Skript-/Rollback-/Prozessgrenzen wurden bereits in Schritt 2 durch dedizierte Tests und manuelle Skriptproben abgedeckt; Schritt 3 prüft die Sicherheits-, Protokoll- und Orchestrierungsintegration bis genau an diese Grenze.

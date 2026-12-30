@@ -12,11 +12,12 @@ internal sealed class UpdateApiTestHost : IDisposable
 {
     private readonly string _tempRoot;
 
-    private UpdateApiTestHost(WebApplicationFactory<Program> factory, FakeUpdater updater, string tempRoot)
+    private UpdateApiTestHost(WebApplicationFactory<Program> factory, FakeUpdater updater, string tempRoot, RecordingLoggerProvider logs)
     {
         _tempRoot = tempRoot;
         Factory = factory;
         Updater = updater;
+        Logs = logs;
         // Materialize the host before resolving scoped-independent singleton services.
         using var probe = factory.CreateClient();
         Clients = factory.Services.GetRequiredService<ClientSecurityStore>();
@@ -25,6 +26,7 @@ internal sealed class UpdateApiTestHost : IDisposable
     public WebApplicationFactory<Program> Factory { get; }
     public ClientSecurityStore Clients { get; }
     public FakeUpdater Updater { get; }
+    public RecordingLoggerProvider Logs { get; }
     public string DataDirectory => Path.Combine(_tempRoot, "data");
     public string WorkspaceDirectory => Path.Combine(_tempRoot, "update-workspace");
 
@@ -32,6 +34,7 @@ internal sealed class UpdateApiTestHost : IDisposable
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "fondslupe-update-api-tests", Guid.NewGuid().ToString("N"));
         var updater = new FakeUpdater();
+        var logs = new RecordingLoggerProvider();
         configureUpdater?.Invoke(updater);
         // Isolation is configuration-local. Deliberately no process-global environment mutation:
         // xUnit runs unrelated test collections concurrently, and global variables would make hosts race.
@@ -44,10 +47,15 @@ internal sealed class UpdateApiTestHost : IDisposable
                     ["Fondslupe:DataDirectory"] = Path.Combine(tempRoot, "data"),
                     ["Fondslupe:BackupDirectory"] = Path.Combine(tempRoot, "backups"),
                     ["Fondslupe:Update:WorkspaceDirectory"] = Path.Combine(tempRoot, "update-workspace"),
+                    // Maximally verbose logging on purpose: secret-hygiene probes must prove that no
+                    // attacker-controlled string reaches any server log even when the SDK logs everything.
+                    ["Logging:LogLevel:Default"] = "Trace",
+                    ["Logging:LogLevel:Microsoft.AspNetCore"] = "Trace",
                 });
             });
             builder.ConfigureServices(services =>
             {
+                services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(logs);
                 services.RemoveAll<IAutoUpdateOrchestrator>();
                 if (useFixtureReleaseSource)
                 {
@@ -87,7 +95,7 @@ internal sealed class UpdateApiTestHost : IDisposable
                 }
             });
         });
-        return new UpdateApiTestHost(factory, updater, tempRoot);
+        return new UpdateApiTestHost(factory, updater, tempRoot, logs);
     }
 
     public void Dispose()
@@ -180,4 +188,51 @@ internal sealed class FixtureInstalledVersionProvider : IInstalledVersionProvide
 internal sealed class FixtureEnvironment(string applicationDirectory) : IAutoUpdateEnvironment
 {
     public string ApplicationDirectory { get; } = applicationDirectory;
+}
+
+/// <summary>Captures every formatted server log message so secret-hygiene probes can prove absence of attacker-controlled content.</summary>
+internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILoggerProvider
+{
+    private readonly object _gate = new();
+    private readonly List<string> _messages = [];
+
+    public IReadOnlyList<string> Snapshot()
+    {
+        lock (_gate)
+        {
+            return _messages.ToArray();
+        }
+    }
+
+    public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new Logger(categoryName, this);
+
+    public void Dispose()
+    {
+    }
+
+    private void Add(string message)
+    {
+        lock (_gate)
+        {
+            _messages.Add(message);
+        }
+    }
+
+    private sealed class Logger(string category, RecordingLoggerProvider sink) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            sink.Add(category + "|" + logLevel + "|" + formatter(state, exception) + (exception is null ? string.Empty : "|" + exception));
+        }
+    }
 }

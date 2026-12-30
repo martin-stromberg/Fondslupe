@@ -115,10 +115,21 @@ app.Use(async (context, next) =>
     if (context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
     {
         var clients = context.RequestServices.GetRequiredService<ClientSecurityStore>();
-        var auditEndpoint = await McpAuditEndpointResolver.ResolveAsync(context, context.RequestAborted);
-        if (ClientAccessEvaluator.Evaluate(context, clients, ClientScopes.UpdateControl, auditEndpoint, "mcp") is { } denied)
+        var inspection = await McpJsonRpcGuard.InspectAsync(context, context.RequestAborted);
+        if (ClientAccessEvaluator.Evaluate(context, clients, ClientScopes.UpdateControl, inspection.LogicalEndpoint, "mcp") is { } denied)
         {
             await denied.ExecuteAsync(context);
+            return;
+        }
+
+        if (inspection.Rejected)
+        {
+            // The MCP SDK echoes unknown method/tool names into JSON-RPC errors and server logs and can
+            // log unparsable raw messages. Anything outside the strict allowlist is answered here with a
+            // constant canonical error that never contains a single attacker-controlled byte.
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(McpJsonRpcGuard.CanonicalRejectionBody, context.RequestAborted);
             return;
         }
     }
