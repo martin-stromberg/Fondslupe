@@ -26,6 +26,6 @@ Branch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-ze
 
 ## Hinweis
 
-Der Projektfortschritt wird zusätzlich über das projektbezogene GitHub-Project veröffentlicht: https://github.com/users/martin-stromberg/projects/6 — je Entwicklungsschritt ein Projekt-Item mit synchronem Status im Feld `Schrittstatus` und Verweis auf den zugehörigen Milestone-Pull-Request. `steps.md` bleibt die lokale Wiederaufnahmequelle.
+Der Projektfortschritt wird zusätzlich über das projektbezogene GitHub-Project veröffentlicht: https://github.com/users/martin-stromberg/projects/6 — je Entwicklungsschritt ein Projekt-Item mit synchronem Status im Feld `Status` (Offen/In Arbeit/Fertig/Blockiert) und Verweis auf den zugehörigen Milestone-Pull-Request. Das anfangs zusätzlich angelegte eigene Feld `Schrittstatus` wurde am 2026-12-30 nach Migration aller Werte in das eingebaute Feld gelöscht, damit nur noch ein Statusfeld existiert. `steps.md` bleibt die lokale Wiederaufnahmequelle.
 
 `chain-evidence.md` und die leere Blockaden-/Wartebedingungen-Tabelle `blocked.md` werden gemäß Projektplan unmittelbar vor Beginn von Schritt 1 erzeugt. Sie sind nicht Teil des Planungscommits, weil Schritt 1 noch nicht begonnen hat.
