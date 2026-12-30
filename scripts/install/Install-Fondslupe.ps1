@@ -149,7 +149,7 @@ try {
     # Backup of the only non-reproducible data (snapshot history lives in the database).
     $backupDir = Join-Path $DataDirectory ("backup-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
     if (Test-Path -LiteralPath $DataDirectory) {
-        $dbFiles = Get-ChildItem -LiteralPath $DataDirectory -Filter "fondslupe.db*" -ErrorAction SilentlyContinue
+        $dbFiles = @(Get-ChildItem -LiteralPath $DataDirectory -Filter "fondslupe.db*" -ErrorAction SilentlyContinue)
         if ($dbFiles.Count -gt 0) {
             New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
             foreach ($file in $dbFiles) {
