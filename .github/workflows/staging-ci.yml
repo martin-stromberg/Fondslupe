@@ -38,6 +38,11 @@ jobs:
             case "$file" in
               *.png|*.jpg|*.zip|*.ico|*.dll|*.nupkg) continue ;;
             esac
+            case "$file" in
+              # These files define the scan patterns themselves (scanning mechanism,
+              # not scanned content) - same exemption as the repository hygiene tests.
+              .github/workflows/pr-ci.yml|.github/workflows/staging-ci.yml|tests/Fondslupe.Tests/Conventions/RepositoryHygieneTests.cs) continue ;;
+            esac
             if grep -E -i -l "$patterns" "$file" >/dev/null 2>&1; then
               echo "::error::Hygiene violation in tracked file: $file"
               violations=1
