@@ -38,4 +38,6 @@
 
 ## Querschnittsliste (konventionsrelevante Muster, repoweit)
 
-Greenfield: es gibt keine Bestandsverwendungen. Für neu geschaffene Konventionen gilt: alle Workflow-Dateien, alle Skripte, alle Konfigurationen müssen denselben Paket-/Manifestvertrag und dieselben Pflichtcheck-Namen verwenden — der Code-Review-Schritt prüft das repoweit (Suchmuster: `release-metadata.json`, `update-manifest.json`, `pr-static-quality`, `pr-build-test`, `pr-security-scan`, `pr-package-smoke`, `net10.0`, `11.0.101`).
+Greenfield: es gibt keine Bestandsverwendungen. Für neu geschaffene Konventionen gilt: alle Workflow-Dateien, alle Skripte, alle Konfigurationen müssen denselben Paket-/Manifestvertrag und dieselben Pflichtcheck-Namen verwenden — der Code-Review-Schritt prüft das repoweit (Suchmuster: `release-metadata.json`, `update.json`, `pr-static-quality`, `pr-build-test`, `pr-security-scan`, `pr-package-smoke`, `net10.0`, `11.0.101`).
+
+**Nachträgliche Berichtigung 2026-12-30:** Die ursprüngliche Planungsannahme nannte das Release-Manifest `update-manifest.json`. Die vor der Schritt-2-Integration durchgeführte Verifizierung gegen `msTools.Updater` 0.11.0-rc.8 ergab dagegen verbindlich `update.json` mit den Feldern `version`, `releaseNotes`, `publishedAt`, `assets` sowie je Asset `platform`, `runtimeIdentifier`, `assetName`, `assetUrl`, `sha256` und `sizeBytes`. Der Kernauftrag — msTools.Updater-kompatibles maschinenlesbares Manifest mit Runtime-Zuordnung, Asset-URLs, SHA-256 und Größen — bleibt unverändert.
