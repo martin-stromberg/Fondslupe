@@ -341,6 +341,267 @@ public sealed class McpUpdateEndpointTests
     }
 
     [Fact]
+    public async Task McpEndpoint_RejectsUnsupportedTokenProtocolVersion_WithoutEchoInResponseLogsOrAudit()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var body = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "initialize",
+            @params = new
+            {
+                protocolVersion = provisioned.Token,
+                capabilities = new { },
+                clientInfo = new { name = "probe-client", version = "1.0" },
+            },
+        });
+        var response = await PostRawMcp(http, provisioned.Token, body);
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+        Assert.DoesNotContain(provisioned.Token, responseBody);
+        Assert.Contains(host.Clients.GetAuditEvents(), e => e is { Surface: "mcp", Endpoint: "/mcp/initialize", ClientName: "agent" });
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(host.Clients.GetAuditEvents()));
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_AcceptsExactlySdkSupportedInitializeProtocolVersions()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        foreach (var version in new[] { "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25" })
+        {
+            var body = JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                id = 1,
+                method = "initialize",
+                @params = new
+                {
+                    protocolVersion = version,
+                    capabilities = new { },
+                    clientInfo = new { name = "probe-client", version = "1.0" },
+                },
+            });
+            var response = await PostRawMcp(http, provisioned.Token, body);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        var unsupported = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 2,
+            method = "initialize",
+            @params = new
+            {
+                protocolVersion = "2026-07-28",
+                capabilities = new { },
+                clientInfo = new { name = "probe-client", version = "1.0" },
+            },
+        });
+        var rejected = await PostRawMcp(http, provisioned.Token, unsupported);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, await rejected.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task McpEndpoint_RejectsTokenShapedAndNonAsciiStringIds_WithoutEchoInResponseOrLogs()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var tokenId = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = provisioned.Token, method = "ping" });
+        var tokenResponse = await PostRawMcp(http, provisioned.Token, tokenId);
+        var tokenResponseBody = await tokenResponse.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, tokenResponse.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, tokenResponseBody);
+        Assert.DoesNotContain(provisioned.Token, tokenResponseBody);
+
+        foreach (var unicodeId in new[] { "\u2028", "\u2029", "\u0085", "\u009F", "\u202E" })
+        {
+            var body = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = unicodeId, method = "ping" });
+            var response = await PostRawMcp(http, provisioned.Token, body);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, await response.Content.ReadAsStringAsync());
+        }
+
+        // String ids remain protocol-compatible when they are short, ASCII-printable and non-token-shaped.
+        var validId = "corr-abc-123";
+        var valid = await PostRawMcp(http, provisioned.Token, JsonSerializer.Serialize(new { jsonrpc = "2.0", id = validId, method = "ping" }));
+        var validBody = await valid.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+        Assert.Contains(validId, validBody);
+
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(host.Clients.GetAuditEvents()));
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_EnforcesMcpIdPresenceRules()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        foreach (var body in new[]
+        {
+            "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"notifications/initialized\"}",
+        })
+        {
+            var response = await PostRawMcp(http, provisioned.Token, body);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, await response.Content.ReadAsStringAsync());
+        }
+
+        var notification = await PostRawMcp(http, provisioned.Token, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        Assert.NotEqual(HttpStatusCode.BadRequest, notification.StatusCode);
+        Assert.NotEqual(McpJsonRpcGuard.CanonicalRejectionBody, await notification.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task McpEndpoint_RejectsDuplicateKeysAndCaseVariantInitializeSchema_Without500OrEcho()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var duplicateMethod = """
+            {"jsonrpc":"2.0","id":1,"method":"unknown-method","method":"ping"}
+            """;
+        var duplicateClientInfo = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"__TOKEN__","version":"1"},"clientInfo":{"name":"probe","version":"1"}}}
+            """.Replace("__TOKEN__", provisioned.Token, StringComparison.Ordinal);
+        var duplicateCapabilities = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{"experimental":{"x":"__TOKEN__"}},"capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}
+            """.Replace("__TOKEN__", provisioned.Token, StringComparison.Ordinal);
+        var uppercaseClientInfo = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"ClientInfo":{"name":"__TOKEN__","version":"1"}}}
+            """.Replace("__TOKEN__", provisioned.Token, StringComparison.Ordinal);
+
+        foreach (var body in new[] { duplicateMethod, duplicateClientInfo, duplicateCapabilities, uppercaseClientInfo })
+        {
+            var response = await PostRawMcp(http, provisioned.Token, body);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+            Assert.DoesNotContain(provisioned.Token, responseBody);
+        }
+
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(host.Clients.GetAuditEvents()));
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_RejectsFreeformExtensionFieldsAcrossTheWholeSchema_WithoutEcho()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        var rootExtension = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "ping",
+            extension = provisioned.Token,
+        });
+        var initializeMeta = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"1"},"_meta":{"token":"__TOKEN__"}}}
+            """.Replace("__TOKEN__", provisioned.Token, StringComparison.Ordinal);
+        var toolMeta = """
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update.status","arguments":{},"_meta":{"token":"__TOKEN__"}}}
+            """.Replace("__TOKEN__", provisioned.Token, StringComparison.Ordinal);
+
+        foreach (var body in new[] { rootExtension, initializeMeta, toolMeta })
+        {
+            var response = await PostRawMcp(http, provisioned.Token, body);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, await response.Content.ReadAsStringAsync());
+        }
+
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(host.Clients.GetAuditEvents()));
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_ValidatesAndCanonicalizesTransportHeaders_WithoutEcho()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+        var ping = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "ping" });
+
+        foreach (var headerName in new[] { "MCP-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID" })
+        {
+            var response = await PostRawMcp(http, provisioned.Token, ping, request => request.Headers.TryAddWithoutValidation(headerName, provisioned.Token));
+            var responseBody = await response.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, responseBody);
+            Assert.DoesNotContain(provisioned.Token, responseBody);
+        }
+
+        // 2026 routing headers are meaningless for the deliberately stateless pre-2026 transport. They are
+        // stripped before dispatch, so even a token-shaped value cannot become an SDK echo or log channel.
+        var stripped = await PostRawMcp(http, provisioned.Token, ping, request =>
+        {
+            request.Headers.TryAddWithoutValidation("Mcp-Method", provisioned.Token);
+            request.Headers.TryAddWithoutValidation("Mcp-Name", provisioned.Token);
+            request.Headers.TryAddWithoutValidation("Mcp-Param-x", provisioned.Token);
+        });
+        Assert.Equal(HttpStatusCode.OK, stripped.StatusCode);
+        Assert.DoesNotContain(provisioned.Token, await stripped.Content.ReadAsStringAsync());
+
+        var badContentType = await PostRawMcp(http, provisioned.Token, ping, request =>
+            request.Content!.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/json; charset=utf-8; x=" + provisioned.Token));
+        Assert.Equal(HttpStatusCode.BadRequest, badContentType.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, await badContentType.Content.ReadAsStringAsync());
+
+        Assert.DoesNotContain(provisioned.Token, JsonSerializer.Serialize(host.Clients.GetAuditEvents()));
+        AssertNoLogLeak(host, provisioned.Token);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_InitializeProtocolHeaderMustMatchBodyConstant()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var provisioned = host.Clients.CreateClient("agent", [ClientScopes.UpdateControl]);
+        using var http = host.Factory.CreateClient();
+
+        string BuildInitialize(string version) => JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "initialize",
+            @params = new
+            {
+                protocolVersion = version,
+                capabilities = new { },
+                clientInfo = new { name = "probe-client", version = "1.0" },
+            },
+        });
+
+        var matching = await PostRawMcp(http, provisioned.Token, BuildInitialize("2025-03-26"), request =>
+            request.Headers.TryAddWithoutValidation("MCP-Protocol-Version", "2025-03-26"));
+        Assert.Equal(HttpStatusCode.OK, matching.StatusCode);
+
+        var mismatch = await PostRawMcp(http, provisioned.Token, BuildInitialize("2025-03-26"), request =>
+            request.Headers.TryAddWithoutValidation("MCP-Protocol-Version", "2025-11-25"));
+        Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+        Assert.Equal(McpJsonRpcGuard.CanonicalRejectionBody, await mismatch.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task McpEndpoint_ValidSessionAfterRejections_StillWorks()
     {
         using var host = UpdateApiTestHost.Create();
@@ -407,17 +668,20 @@ public sealed class McpUpdateEndpointTests
         var logs = host.Logs.Snapshot();
         // Non-vacuous: the pipeline really captured server logs.
         Assert.NotEmpty(logs);
-        Assert.DoesNotContain(logs, entry => entry.Contains(token, StringComparison.Ordinal));
-        Assert.DoesNotContain(logs, entry => entry.Contains("FORGED-LOG-LINE", StringComparison.Ordinal));
+        var tokenLeaks = logs.Where(entry => entry.Contains(token, StringComparison.Ordinal)).ToArray();
+        var forgedLeaks = logs.Where(entry => entry.Contains("FORGED-LOG-LINE", StringComparison.Ordinal)).ToArray();
+        Assert.True(tokenLeaks.Length == 0, "token log leak: " + string.Join(" || ", tokenLeaks));
+        Assert.True(forgedLeaks.Length == 0, "forged log leak: " + string.Join(" || ", forgedLeaks));
     }
 
-    private static async Task<HttpResponseMessage> PostRawMcp(HttpClient http, string token, string jsonBody)
+    private static async Task<HttpResponseMessage> PostRawMcp(HttpClient http, string token, string jsonBody, Action<HttpRequestMessage>? customize = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp");
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         request.Headers.Accept.ParseAdd("application/json");
         request.Headers.Accept.ParseAdd("text/event-stream");
         request.Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json");
+        customize?.Invoke(request);
         return await http.SendAsync(request);
     }
 

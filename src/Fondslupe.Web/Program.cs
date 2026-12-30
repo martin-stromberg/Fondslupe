@@ -4,6 +4,7 @@ using Fondslupe.Web.Components;
 using Fondslupe.Web.Infrastructure;
 using Fondslupe.Web.Security;
 using Fondslupe.Web.Updating;
+using ModelContextProtocol.AspNetCore;
 using msTools.Updater;
 
 if (ClientCommandLineRunner.IsClientCommand(args))
@@ -12,6 +13,12 @@ if (ClientCommandLineRunner.IsClientCommand(args))
 }
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ASP.NET Core's per-request Hosting diagnostics include the raw URL and Content-Type header. Both are
+// attacker-controlled byte strings; a machine token can be placed in either one before any middleware can
+// canonicalize it. Disable those informational access-style logs rather than persist secrets into the
+// application log. Application/security audit events remain in the dedicated SQLite audit trail.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 
 var dataDirectory = FondslupePaths.ResolveDataDirectory(builder.Configuration, builder.Environment.ContentRootPath);
 var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirectory);
@@ -57,7 +64,9 @@ var mcpSerializerOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
 };
 mcpSerializerOptions.Converters.Add(new JsonStringEnumConverter());
 builder.Services.AddMcpServer()
-    .WithHttpTransport()
+    // Stateless is the only supported transport shape: the pre-dispatch guard rejects session, resume
+    // and 2026 header-routing input rather than letting attacker-controlled transport metadata reach the SDK.
+    .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
     .WithTools<FondslupeUpdateMcpTools>(mcpSerializerOptions);
 
 var bindAddresses = NetworkBinding.ResolveBindAddresses(builder.Configuration);
@@ -110,31 +119,50 @@ app.MapGet("/health", (DatabaseInitializer database, IWebHostEnvironment environ
 // guard applies exactly the same client token, scope, IP, revocation and audit semantics as HTTP.
 app.Use(async (context, next) =>
 {
-    // Endpoint routing is case-insensitive; the fail-closed guard must use the same matching semantics
-    // or an uppercase /MCP spelling would bypass authentication while still reaching MapMcp below.
-    if (context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
+    try
     {
-        var clients = context.RequestServices.GetRequiredService<ClientSecurityStore>();
-        var inspection = await McpJsonRpcGuard.InspectAsync(context, context.RequestAborted);
-        if (ClientAccessEvaluator.Evaluate(context, clients, ClientScopes.UpdateControl, inspection.LogicalEndpoint, "mcp") is { } denied)
+        // Endpoint routing is case-insensitive; the fail-closed guard must use the same matching semantics
+        // or an uppercase /MCP spelling would bypass authentication while still reaching MapMcp below.
+        if (context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
         {
-            await denied.ExecuteAsync(context);
-            return;
+            var clients = context.RequestServices.GetRequiredService<ClientSecurityStore>();
+            var inspection = await McpJsonRpcGuard.InspectAsync(context, context.RequestAborted);
+            if (ClientAccessEvaluator.Evaluate(context, clients, ClientScopes.UpdateControl, inspection.LogicalEndpoint, "mcp") is { } denied)
+            {
+                await denied.ExecuteAsync(context);
+                return;
+            }
+
+            if (inspection.Rejected)
+            {
+                // The MCP SDK echoes unknown method/tool names into JSON-RPC errors and server logs and can
+                // log unparsable raw messages. Anything outside the strict allowlist is answered here with a
+                // constant canonical error that never contains a single attacker-controlled byte.
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsync(McpJsonRpcGuard.CanonicalRejectionBody, context.RequestAborted);
+                return;
+            }
         }
 
-        if (inspection.Rejected)
+        await next();
+    }
+    catch (Exception exception) when (context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase)
+        && exception is not OperationCanceledException)
+    {
+        // The strict schema guard should reject malformed input before dispatch. This is only a last
+        // containment boundary for unexpected SDK failures: exception text can itself contain reflected
+        // attacker-controlled protocol values, so neither the exception nor its message is logged or sent.
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Fondslupe.McpGuard");
+        logger.LogWarning("Unexpected MCP pipeline failure suppressed; responding with constant error body.");
+        if (!context.Response.HasStarted)
         {
-            // The MCP SDK echoes unknown method/tool names into JSON-RPC errors and server logs and can
-            // log unparsable raw messages. Anything outside the strict allowlist is answered here with a
-            // constant canonical error that never contains a single attacker-controlled byte.
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            context.Response.Headers.Clear();
+            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
             context.Response.ContentType = "application/json";
-            await context.Response.WriteAsync(McpJsonRpcGuard.CanonicalRejectionBody, context.RequestAborted);
-            return;
+            await context.Response.WriteAsync(McpJsonRpcGuard.CanonicalInternalErrorBody, context.RequestAborted);
         }
     }
-
-    await next();
 });
 
 app.MapFondslupeUpdateApi();

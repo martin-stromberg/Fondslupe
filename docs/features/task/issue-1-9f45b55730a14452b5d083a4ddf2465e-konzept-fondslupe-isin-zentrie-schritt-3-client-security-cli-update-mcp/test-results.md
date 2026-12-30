@@ -131,3 +131,23 @@ Nachbefund der unabhaengigen Abnahme in `docs/projects/task/.../acceptance-schri
 Nicht-vakouso-Nachweis der Log-Assertionen: Der Testhost erzwingt `Logging:LogLevel:Default=Trace` und registriert einen alle formatierten Logmeldungen mitschneidenden Provider; `AssertNoLogLeak` schlaegt fehl, wenn der Mitschnitt leer ist, und die initialize-Proben beweisen, dass SDK-Meldungen der Kategorie `ModelContextProtocol.Server.McpServer` tatsaechlich im Mitschnitt landen (vorangegangene Analyseprobe mit unkorrigiertem Stand zeigte dort das Token dreimal).
 
 Gesamtlauf nach der Korrektur: `dotnet test Fondslupe.slnx --configuration Release`: **123/123 bestanden, 0 Fehler** (zuvor 114). `npm run test:release`: **22/22**. `dotnet format --verify-no-changes`: sauber.
+
+## Korrektur Abnahme-Durchlauf 2 (Abweichungen 1 bis 3)
+
+Alle neuen Proben laufen gegen den echten `WebApplicationFactory`-Host mit maximal erzwungenem Trace-Logging und dem vollstaendig mitschneidenden `RecordingLoggerProvider`. `AssertNoLogLeak` ist weiterhin nicht-vakuous: Der Mitschnitt muss nicht-leer sein; die Assertion meldet im Fehlerfall die konkret treffenden Logeintraege. Als Angreiferwert wird kein synthetisches Pseudotoken, sondern das reale einmalig provisionierte Bearer-Token des Testclients verwendet.
+
+| Abweichung/Probe | Regressionstest | Ergebnis |
+|------------------|-----------------|----------|
+| Reales Token als `initialize.params.protocolVersion` | `McpEndpoint_RejectsUnsupportedTokenProtocolVersion_WithoutEchoInResponseLogsOrAudit` | Bestanden: HTTP 400, Antwort exakt `CanonicalRejectionBody`, kein Token in Antwort, Trace-Log oder Audit; Audit kanonisch `/mcp/initialize` |
+| SDK-Versionsgrenze | `McpEndpoint_AcceptsExactlySdkSupportedInitializeProtocolVersions` | Bestanden: `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25` liefern HTTP 200; per-request-only `2026-07-28` wird kanonisch abgelehnt |
+| Reales Token als String-`id` von `ping` | `McpEndpoint_RejectsTokenShapedAndNonAsciiStringIds_WithoutEchoInResponseOrLogs` | Bestanden: HTTP 400, konstante Antwort, kein Token in Antwort/Trace/Audit |
+| U+2028/U+2029/U+0085/U+009F/U+202E als String-ids | Derselbe Test | Bestanden: jede Probe HTTP 400 mit kanonischer Konstante; gleichzeitig bleibt eine kurze ASCII-printable String-id protokollkompatibel erfolgreich |
+| Fehlende/Null-id und Notifications | `McpEndpoint_EnforcesMcpIdPresenceRules` | Bestanden: Request ohne id und `id:null` werden abgelehnt; eine Notification ohne id-Schluessel wird weiterhin korrekt akzeptiert |
+| Doppelte `method`, `clientInfo`, `capabilities` und grossgeschriebenes `ClientInfo` | `McpEndpoint_RejectsDuplicateKeysAndCaseVariantInitializeSchema_Without500OrEcho` | Bestanden: jede Probe HTTP 400 mit exakt konstanter Antwort statt HTTP 500; tokenhaltige Duplikatwerte weder in Antwort noch Trace-Log noch Audit |
+| Root-/initialize-/tools-`_meta`- und Extension-Felder mit Token | `McpEndpoint_RejectsFreeformExtensionFieldsAcrossTheWholeSchema_WithoutEcho` | Bestanden: systematisch kanonische Ablehnung ohne Echo |
+| Token als `MCP-Protocol-Version`, `Mcp-Session-Id`, `Last-Event-ID`; tokenfoermige 2026er Routing-Header; tokenhaltiger Content-Type-Parameter | `McpEndpoint_ValidatesAndCanonicalizesTransportHeaders_WithoutEcho` | Bestanden: Protokoll-/Session-/Resume-Header und Content-Type kanonisch abgelehnt, Routing-Header vor dem Dispatch entfernt; kein Token in Antwort, Trace-Log oder Audit |
+| initialize Header/Body-Protokollversion | `McpEndpoint_InitializeProtocolHeaderMustMatchBodyConstant` | Bestanden: gleiche Konstante HTTP 200, Mismatch HTTP 400 mit kanonischer Antwort |
+
+Zusaetzlich blieben die bestehenden Funktionsproben `CreateMcpClient`, initialize/`notifications/initialized`, `tools/list` und alle vier Toolaufrufe gruen. Damit ist die striktere Transport- und Schemaauswahl nachweislich mit dem realen .NET-MCP-Client kompatibel.
+
+Gesamtlauf nach Korrekturrunde 2: `dotnet test Fondslupe.slnx --configuration Release --no-restore`: **131/131 bestanden, 0 Fehler, 0 uebersprungen** (zuvor 123). `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: sauber.

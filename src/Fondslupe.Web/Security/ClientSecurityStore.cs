@@ -732,7 +732,7 @@ public sealed class ClientSecurityStore
             throw new InvalidOperationException("Client name must not contain control characters.");
         }
 
-        if (ContainsMachineTokenShape(normalized))
+        if (MachineTokenShape.Contains(normalized))
         {
             // Client names are copied into persistent audit. They must never become a second storage
             // location for a one-time bearer token issued by ClientTokenService.
@@ -740,29 +740,6 @@ public sealed class ClientSecurityStore
         }
 
         return normalized;
-    }
-
-    private static bool ContainsMachineTokenShape(string value)
-    {
-        const string prefix = "flup_";
-        const int encodedEntropyLength = 43;
-        var index = value.IndexOf(prefix, StringComparison.Ordinal);
-        while (index >= 0)
-        {
-            var encodedStart = index + prefix.Length;
-            if (encodedStart + encodedEntropyLength <= value.Length
-                && value.Skip(encodedStart).Take(encodedEntropyLength).All(IsBase64UrlCharacter))
-            {
-                return true;
-            }
-
-            index = value.IndexOf(prefix, index + 1, StringComparison.Ordinal);
-        }
-
-        return false;
-
-        static bool IsBase64UrlCharacter(char character)
-            => character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '-' or '_';
     }
 
     private static IReadOnlyList<string> ValidateScopes(IEnumerable<string> scopes, bool allowEmpty = true)
