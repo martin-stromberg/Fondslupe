@@ -25,7 +25,7 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         var store = new UpdateHistoryStore(database);
         updater ??= new FakeUpdater();
         packageStore ??= CreatePackageStore(Path.Combine(TempRoot, name, "update-workspace"));
-        return (new UpdateOrchestrationService(updater, store, backupService, packageStore, transitionHook), updater, store);
+        return (new UpdateOrchestrationService(updater, store, backupService, packageStore, CreateStatusService(packageStore), transitionHook), updater, store);
     }
 
     [Fact]
@@ -236,7 +236,8 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         store.SaveSettingsSnapshot(settings, DateTimeOffset.UtcNow);
         var updater = new FakeUpdater();
         var configuration = TestDatabase.CreateConfiguration(dataDirectory, new Dictionary<string, string?> { ["Fondslupe:BackupDirectory"] = Path.Combine(dataDirectory, "backups") });
-        var service = new UpdateOrchestrationService(updater, store, new DatabaseBackupService(database, configuration), CreatePackageStore(Path.Combine(dataDirectory, "update-workspace")));
+        var restartPackageStore = CreatePackageStore(Path.Combine(dataDirectory, "update-workspace"));
+        var service = new UpdateOrchestrationService(updater, store, new DatabaseBackupService(database, configuration), restartPackageStore, CreateStatusService(restartPackageStore));
         await service.ApplyAsync(UpdateTriggerKind.Automatic);
 
         var rollbackDescriptorPath = Path.Combine(dataDirectory, "update-workspace", RollbackAwareUpdateScriptGenerator.DatabaseRollbackFileName);
@@ -361,6 +362,86 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
         Assert.Equal("UPDATE_LOCK_ACTIVE", status.LastErrorCode);
         Assert.DoesNotContain(service.GetHistory(), h => h.Operation == UpdateOperationKind.Backup);
         Assert.Equal(3, service.GetHistory().Count(h => h.ApplicationErrorCode == "UPDATE_LOCK_ACTIVE"));
+    }
+
+    [Fact]
+    public async Task StaleLibraryLock_SurvivesStatusReadsUntilControlledAuditedReset_RealLibraryProbe()
+    {
+        // Integrated probe with the real msTools 0.11.0-rc.8 instances behind the real orchestration boundary,
+        // mirroring the acceptance probe: the library's own unconditional status reconciliation would delete a
+        // stale lock on every orchestrator entry. If the status path (or any rejection path) enters the library
+        // while the lock exists, the File.Exists assertions below turn red — the test is not vacuum-proofable.
+        const string name = "stale-lock-real-library-probe";
+        var workspace = Path.Combine(TempRoot, name, "update-workspace");
+        var time = new MutableTimeProvider(new DateTimeOffset(2026, 1, 5, 2, 30, 0, TimeSpan.Zero));
+        var options = new AutoUpdateOptions { DownloadPath = workspace, HealthTimeoutSeconds = 600 };
+        var packageStore = new FileSystemAutoUpdatePackageStore(new FixtureEnvironment(workspace), options, time);
+        var stateStore = new FileSystemAutoUpdateStateStore(packageStore);
+        var versionProvider = new FixtureInstalledVersionProvider();
+        var statusService = new AutoUpdateStatusService(stateStore, versionProvider);
+        var orchestrator = new AutoUpdateOrchestrator(
+            options,
+            new AutoUpdateEvents(),
+            statusService,
+            packageStore,
+            new AutoUpdatePackageValidator(),
+            versionProvider,
+            new NeverUsedInstaller(),
+            new NeverUsedHostTerminator(),
+            time);
+        var dataDirectory = Path.Combine(TempRoot, name, "data");
+        var database = TestDatabase.CreateInitializer(dataDirectory);
+        database.Initialize();
+        var configuration = TestDatabase.CreateConfiguration(dataDirectory, new Dictionary<string, string?> { ["Fondslupe:BackupDirectory"] = Path.Combine(TempRoot, name, "backups") });
+        var store = new UpdateHistoryStore(database);
+        var service = new UpdateOrchestrationService(
+            orchestrator,
+            store,
+            new DatabaseBackupService(database, configuration),
+            packageStore,
+            statusService);
+
+        // The installation lock is created by the real library itself, then aged beyond the staleness horizon.
+        await packageStore.EnsureAsync(CancellationToken.None);
+        Assert.True(await packageStore.TryCreateLockAsync(CancellationToken.None));
+        Assert.True(File.Exists(packageStore.LockPath));
+        time.Advance(TimeSpan.FromHours(2));
+        var lockCreatedAt = await packageStore.GetLockCreatedAtAsync(CancellationToken.None);
+        Assert.True(lockCreatedAt.HasValue);
+        Assert.True(packageStore.IsLockStale(lockCreatedAt.Value));
+
+        var firstStatus = await service.GetStatusAsync();
+        var secondStatus = await service.GetStatusAsync();
+
+        // Anti-vacuum core: both reading status calls report the blocked stale state honestly, and the physical
+        // lock survives them untouched. An unaudited library-side deletion turns every assertion here red.
+        Assert.True(File.Exists(packageStore.LockPath));
+        Assert.True(firstStatus.IsLocked);
+        Assert.Equal("UPDATE_LOCK_STALE", firstStatus.LastErrorCode);
+        Assert.Contains("stale", firstStatus.LastError, StringComparison.OrdinalIgnoreCase);
+        Assert.True(secondStatus.IsLocked);
+        Assert.Equal("UPDATE_LOCK_STALE", secondStatus.LastErrorCode);
+        Assert.Equal(lockCreatedAt.Value, firstStatus.LockCreatedAtUtc);
+
+        // Update operations remain fail-closed while the stale lock is unresolved — before the library boundary.
+        var rejectedCheck = await service.CheckAsync(UpdateTriggerKind.Manual);
+        Assert.Equal("UPDATE_LOCK_ACTIVE", rejectedCheck.ApplicationErrorCode);
+        Assert.True(File.Exists(packageStore.LockPath));
+
+        // Only the controlled audited reset path removes the stale lock.
+        var reset = await service.ResetLockAsync(UpdateTriggerKind.Manual);
+        Assert.Equal("Success", reset.Outcome);
+        Assert.Equal("LockReset", reset.State);
+        Assert.False(File.Exists(packageStore.LockPath));
+        var resetEntry = Assert.Single(store.GetHistory(), h => h.Operation == UpdateOperationKind.ResetLock && h.State == "LockReset");
+        Assert.Contains("lockCreatedAtUtc", resetEntry.DetailsJson);
+
+        // After the audited reset the orchestration enters the library again instead of rejecting with the lock
+        // code. Without a configured release source the real library check fails at the source boundary, which
+        // proves the entry into the library rather than a lock rejection.
+        var checkAfterReset = await service.CheckAsync(UpdateTriggerKind.Manual);
+        Assert.NotEqual("UPDATE_LOCK_ACTIVE", checkAfterReset.ApplicationErrorCode);
+        Assert.StartsWith("UPSTREAM_", checkAfterReset.ApplicationErrorCode);
     }
 
     [Fact]
@@ -683,6 +764,39 @@ public sealed class UpdateOrchestrationServiceTests : TempDirectoryTest
     {
         var options = new AutoUpdateOptions { DownloadPath = workspace };
         return new FileSystemAutoUpdatePackageStore(new FixtureEnvironment(workspace), options, timeProvider ?? TimeProvider.System);
+    }
+
+    private static AutoUpdateStatusService CreateStatusService(IAutoUpdatePackageStore packageStore)
+        => new(new FileSystemAutoUpdateStateStore(packageStore), new FixtureInstalledVersionProvider());
+
+    private sealed class FixtureInstalledVersionProvider : IInstalledVersionProvider
+    {
+        public Task<InstalledReleaseInfo> GetAsync(CancellationToken ct = default)
+            => Task.FromResult(new InstalledReleaseInfo("1.0.0", null, null, null, null));
+    }
+
+    private sealed class NeverUsedInstaller : IAutoUpdateInstaller
+    {
+        // The probe never reaches installation: no release source is configured and the stale lock blocks all
+        // operations before the library boundary. The inert double therefore only satisfies the real
+        // orchestrator constructor; any accidental reach-through leaves a detectable trace file absent.
+        public async Task<string> PrepareAsync(AutoUpdatePackageDescriptor package, string zipPath, CancellationToken ct = default)
+        {
+            await Task.CompletedTask;
+            return zipPath + ".unreachable-script";
+        }
+
+        public void Start(string scriptPath)
+        {
+            // Deliberately inert: the probe asserts status/lock behavior only and never prepares a script.
+        }
+    }
+
+    private sealed class NeverUsedHostTerminator : IAutoUpdateHostTerminator
+    {
+        public void StopApplication()
+        {
+        }
     }
 
     private sealed class FixtureEnvironment(string applicationDirectory) : IAutoUpdateEnvironment

@@ -1,5 +1,34 @@
 # Test-Ergebnisse — Schritt 2
 
+## Korrekturstand nach dritter (finaler) negativer unabhängiger Abnahme
+
+Die dritte Abnahme (`acceptance-schritt-2.md`, Abweichung 1) wies nach, dass die fixierte msTools-Bibliothek
+0.11.0-rc.8 veraltete Installationslocks bei **jedem** Orchestrierungseinstieg — ausdrücklich auch bei einer
+reinen Statusabfrage — in ihrer internen Statusreconciliation still und unauditiert löscht, und dass die
+Fondslupe-Statusschnittstelle die Bibliothek auch dann aufrief, wenn sie selbst denselben Lock gerade als
+blockierend meldete. Dadurch verschwand der dokumentierte fail-closed-Zustand bereits durch reines Lesen des
+Status; der kontrollierte Resetpfad fand anschließend nichts mehr vor.
+
+Korrektur: Der Statuspfad ist jetzt von der Bibliotheksreconciliation entkoppelt. Solange ein Installationslock
+oder eine nicht importierte Installationsergebnis-Evidenz existiert, betritt `GetStatusAsync` die Bibliothek
+gar nicht erst, sondern beantwortet den Status aus der nachweislich nebeneffektfreien Bibliothekszustandsablage
+(`AutoUpdateStatusService.EnsureLoadedAsync`/`GetSnapshot` — reine Zustandsdatei-Lesung ohne Reconciliation)
+und der eigenen Lock-Evidenz der Paketablage. Der maschinell lesbare Code unterscheidet jetzt den frischen
+Sperrzustand (`UPDATE_LOCK_ACTIVE`) vom veralteten, kontrolliert aufzulösenden Zustand (`UPDATE_LOCK_STALE`);
+der physische Lock bleibt unangetastet, bis ausschließlich der auditierte Resetpfad ihn entfernt. Zusätzlich
+wurde die statuslesende Nachschau nach abgeschlossenen Operationen (`SafeGetStatusAsync`) denselben Regeln
+unterworfen, damit auch ein während eines langlaufenden Bibliotheksschritts über die Veraltungshorizont
+gelangter frischer Lock nicht unauditiert gelöscht werden kann. Die Ablehnungspfade von Check/Download/Apply
+und des automatischen Gesamtlaufs wurden erneut verifiziert: Sie lehnen vor der Bibliotheksgrenze ab und
+betreten die Bibliothek bei vorhandenem Lock niemals; `ResetLockAsync` verwendet ausschließlich die
+nebeneffektfreien Paketablagen-Leser und bleibt der einzige, auditierte Entfernungspfad veralteter Locks.
+
+Endstand dieser dritten Korrektur: **88/88 .NET-Tests und 22/22 Node-Tests bestanden**. Der neue integrierte
+Regressionstest verwendet die realen msTools-Instanzen hinter der realen Orchestrierungsgrenze und einen real
+bibliothekserzeugten, über die Veraltungshorizont vorgespulten Lock. Er ist nachweislich nicht vakuum: Eine
+gezielte Mutationsprobe, die den Statuspfad wieder in die Bibliothek treten ließ, wurde exakt an der
+Lock-Existenz-Assertion rot.
+
 ## Korrekturstand nach zweiter negativer unabhängiger Abnahme
 
 Die zweite Abnahme (`acceptance-schritt-2.2.md`) beanstandete zwei produktive Restpunkte:
@@ -69,6 +98,7 @@ Keine.
 | Aktiviertes Self-Update mit Daten-, Backup- oder Update-Arbeitsverzeichnis innerhalb des Anwendungsverzeichnisses wird startseitig fail-closed abgelehnt; deaktivierte Entwicklungsablage bleibt zulässig | `UpdateConfigurationTests.EnabledSelfUpdate_WithOperationalPathsInsideApplicationDirectory_IsRejectedBeforeUnsafeMoveAside`, `EnabledSelfUpdate_WithOperationalPathsOutsideApplicationDirectory_IsAccepted`, `DisabledSelfUpdate_WithDevelopmentInternalDataLayout_RemainsAllowed` | Bestanden |
 | Update-Arbeitsbereich oder Datenbank-Backup innerhalb des austauschenden Anwendungsverzeichnisses wird zusätzlich an der Generatornaht fail-closed abgelehnt, bevor ein unsafe Self-Move startet | `RollbackAwareUpdateScriptGeneratorTests.ScriptGeneration_WithWorkspaceInsideApplicationDirectory_FailsBeforeUnsafeSelfMove`, `ScriptGeneration_WithDatabaseBackupInsideApplicationDirectory_FailsBeforeUnsafeSelfMove` | Bestanden |
 | Frischer Lock wird nicht zurückgesetzt; veralteter Lock kontrolliert und auditiert zurückgesetzt | `UpdateOrchestrationServiceTests.FreshLockReset_IsRejectedAndStaleLockReset_IsAuditedWithoutDoubleInstall`; `UpdateWorkspaceLockTests` | Bestanden |
+| Ein real bibliothekserzeugter, über die Veraltungshorizont vorgespulter msTools-Lock überlebt wiederholte Statuslesungen physisch unverändert; der Status meldet den veralteten Zustand ehrlich mit `UPDATE_LOCK_STALE`; Check bleibt mit `UPDATE_LOCK_ACTIVE` fail-closed vor der Bibliotheksgrenze; erst der kontrollierte Reset entfernt den Lock mit Auditzeile, danach betritt die Prüfung die reale Bibliothek wieder | `UpdateOrchestrationServiceTests.StaleLibraryLock_SurvivesStatusReadsUntilControlledAuditedReset_RealLibraryProbe` (reale msTools-Instanzen hinter der realen Orchestrierungsgrenze; Mutationsprobe nachweislich rot) | Bestanden |
 | Einstellungen und Verlauf überstehen Store-/Prozessneuerzeugung | `UpdateOrchestrationServiceTests.SettingsAndHistory_SurviveProcessLikeStoreRecreation` | Bestanden |
 | Abbruch vor Installation bleibt erklärt und nicht halb installiert | `UpdateOrchestrationServiceTests.AbortedOperationBeforeInstallation_LeavesExplainedHistoryRatherThanHalfInstalledState` | Bestanden |
 | Backup-Fehlschlag verhindert Update-Start mit `UPDATE_BACKUP_FAILED` | `UpdateOrchestrationServiceTests.BackupFailure_PreventsUpdateStartAndLeavesStableExplainedAudit` | Bestanden |
@@ -114,6 +144,9 @@ Begründung: Der Schritt enthält keine neue oder geänderte UI-Interaktion und 
 | PR-Checks des ersten Implementierungsstands | `gh pr view 5 --json statusCheckRollup` beziehungsweise beobachteter `gh pr checks --watch --fail-fast`-Lauf für Commit `24997d6` | Alle sieben Kontexte erfolgreich: `pr-static-quality`, `pr-build-test`, `pr-security-scan`, `pr-package-build`, `pr-package-smoke-linux`, `pr-package-smoke-windows`, `pr-package-smoke` |
 | Korrektur-Endstand vollständige .NET-Testsuite mit Coverage | `dotnet test Fondslupe.slnx --configuration Release --collect:"XPlat Code Coverage" --results-directory TestResults --logger:"console;verbosity=minimal"` | Exit 0; `Fehler: 0, erfolgreich: 87, übersprungen: 0, gesamt: 87`; `line-rate=0.8835`, `branch-rate=0.7397` |
 | Korrektur-Endstand Format und Diff-Whitespace | `dotnet format Fondslupe.slnx --verify-no-changes -v:minimal`; `git diff --check` | Exit 0 ohne Befund |
+| Dritter Korrektur-Endstand vollständige .NET-Testsuite mit Coverage | dotnet test Fondslupe.slnx --configuration Release mit XPlat-Code-Coverage | Exit 0; Fehler 0, erfolgreich 88, übersprungen 0, gesamt 88; line-rate 0,8737, branch-rate 0,727; temporäres TestResults-Verzeichnis danach entfernt |
+| Anti-Vakuum-Mutationsprobe des neuen Regressionstests | Statuspfad gezielt wieder in den Bibliotheksorchestrierer treten lassen, gefilterter Testlauf, Mutation anschließend vollständig zurückgebaut | Test rot exakt an der Lock-Existenz-Assertion (Actual False für das physische Lock-Überleben); im unmutierten Endstand 88/88 grün |
+| Dritter Korrektur-Endstand Format und Node-Tests | dotnet format Fondslupe.slnx --verify-no-changes; node --test der drei Release-Skripttestdateien | Format Exit 0; Node pass 22, fail 0 |
 | Manuelle Rollback-Skriptprobe | temporäres Bash-/Datei-Probenensemble mit Fake-`systemctl`, Loopback-Health-Fehler und vollständig ersetztem Skript | Exit 1 des Update-Skripts wie erwartet; alte Anwendungsdatei/Konfiguration und alte Datenbank wiederhergestellt, `update.failed` sowie ein vollständiges `update-installation-result.json` mit `rollbackAttempted=true` und `rollbackSucceeded=true` geschrieben, Lock/Deskriptor erst danach entfernt |
 | Skriptsyntax der rollbackfähigen Vorlagen | `bash -n src/Fondslupe.Web/Updating/Scripts/update-fondslupe.sh`; PowerShell-Parser für `Update-Fondslupe.ps1` | Beide syntaktisch gültig |
 | NuGet-Sicherheitsscan im Korrekturstand | `dotnet list Fondslupe.slnx package --vulnerable --include-transitive` | Keine anfälligen Pakete gemeldet |
@@ -122,14 +155,14 @@ Hinweis zur Testhygiene: Ein zwischenzeitlicher lokaler Wiederholungslauf vor de
 
 ## Zusammenfassung
 
-- Gesamt: 109 automatisierte Tests (87 .NET + 22 Node)
-- Bestanden: 109
+- Gesamt: 110 automatisierte Tests (88 .NET + 22 Node)
+- Bestanden: 110
 - Fehlgeschlagen: 0
 - Übersprungen: 0
 
 ## Testabdeckung
 
-**Abdeckung:** 88,35 % Zeilenabdeckung (1267/1434) laut Cobertura des vollständigen .NET-Laufs. Die CI-Gate-Untergrenze von 50 % ist überschritten.
+**Abdeckung:** 87,37 % Zeilenabdeckung laut Cobertura des vollständigen .NET-Laufs der dritten Korrektur (line-rate 0,8737, branch-rate 0,727). Die CI-Gate-Untergrenze von 50 % ist überschritten.
 
 Dateien unter 80 % Zeilenabdeckung (aggregiert aus den Cobertura-Zeilen):
 
@@ -138,8 +171,7 @@ Dateien unter 80 % Zeilenabdeckung (aggregiert aus den Cobertura-Zeilen):
 | `Components\Layout\MainLayout.razor` | 0,0 % (0/1) — unveränderte Schritt-1-UI-Hülle, nicht Schritt-2-Scope |
 | `Components\Pages\Error.razor` | 0,0 % (0/6) — unveränderte Schritt-1-Fehlerseite, nicht Schritt-2-Scope |
 | `Updating\SelfUpdateHostedService.cs` | 76,5 % (13/17) |
-| `Updating\UpdateContracts.cs` | 78,6 % (33/42) — überwiegend Datenverträge/Enumerationen |
-| `Updating\UpdateOrchestrationService.cs` | 79,8 % (285/357) |
+| `Updating\UpdateOrchestrationService.cs` | 76,3 % (580/760) — Zuwachs durch die neuen blockierten Statuspfade, die der integrierte Regressionstest gezielt ausübt |
 
 ## Fehlende Tests
 

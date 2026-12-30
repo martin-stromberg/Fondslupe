@@ -172,10 +172,23 @@ Vor jedem Einstieg prüft die Orchestrierung außerdem den plattenbasierten msTo
 Solange ein frischer oder noch nicht kontrolliert aufgelöster msTools-Lock existiert — insbesondere
 während des detachierten Dateiaustauschs, des Neustarts, der Health-/Versionsprobe und eines
 möglichen Rollbacks — lehnen `Check`, `Download`, `Apply` und der automatische Gesamtlauf mit
-`UPDATE_LOCK_ACTIVE` ab, auch in einem bereits neu gestarteten Anwendungsprozess. Frische Locks
-werden nicht implizit entfernt. Ein nachweislich veralteter msTools-Lock kann nur über dieselbe
-Orchestrierungsgrenze kontrolliert und auditiert zurückgesetzt werden; dieser Reset ist bewusst
+`UPDATE_LOCK_ACTIVE` ab, auch in einem bereits neu gestarteten Anwendungsprozess; die Ablehnung
+erfolgt vor der Bibliotheksgrenze, die Bibliothek wird in diesem Zustand gar nicht erst betreten.
+Frische Locks werden nicht implizit entfernt. Ein nachweislich veralteter msTools-Lock kann nur über
+dieselbe Orchestrierungsgrenze kontrolliert und auditiert zurückgesetzt werden; dieser Reset ist bewusst
 vom normalen Updatebetrieb getrennt und bricht keine aktive Installation.
+
+Diese Zusage gilt ausdrücklich auch für den lesenden Statuspfad: Die fixierte msTools-Bibliothek
+0.11.0-rc.8 löscht in ihrer internen Statusreconciliation jeden als veraltet erkannten Lock bei
+jedem Orchestrierungseinstieg — ausdrücklich auch bei einer reinen Statusabfrage — eigenständig
+und ohne Audit. Die Orchestrierungsgrenze betritt die Bibliothek deshalb niemals, solange ein
+Installationslock oder eine noch nicht importierte Installationsergebnis-Evidenz existiert.
+Ein blockierter Status wird stattdessen aus der nebeneffektfreien Bibliothekszustandsablage und
+der eigenen Lock-Evidenz der Paketablage beantwortet: `IsLocked` ist wahr, der Lock-Zeitpunkt ist
+der physische Lock-Erstellungszeitpunkt, und der maschinell lesbare Code unterscheidet den
+frischen Sperrzustand (`UPDATE_LOCK_ACTIVE`) vom veralteten, kontrolliert aufzulösenden Zustand
+(`UPDATE_LOCK_STALE`). Der physische Lock bleibt dabei in jedem Fall unangetastet, bis der
+auditierte Resetpfad ihn entfernt; erst danach kann eine Updateoperation die Bibliothek wieder betreten.
 
 Der automatische Impuls führt nach denselben Regeln die Kette Release-Prüfung →
 Download/Hash-/Größen-/ZIP-Prüfung → Backup → Anwendung aus. Solange die Reconciliation eines

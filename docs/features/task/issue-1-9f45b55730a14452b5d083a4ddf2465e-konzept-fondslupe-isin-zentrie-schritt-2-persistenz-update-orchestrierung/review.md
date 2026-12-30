@@ -1,5 +1,30 @@
 # Plan-Review — Schritt 2
 
+## Korrekturstand nach dritter (finaler) negativer unabhängiger Abnahme
+
+Die dritte Abnahme (`acceptance-schritt-2.md`, Abweichung 1) bewies mit einer integrierten Probe aus realen
+msTools-Instanzen hinter der realen Orchestrierungsgrenze: Die fixierte Bibliothek 0.11.0-rc.8 löscht in
+`ReconcileStatusAsync` veraltete Installationslocks bei jedem Orchestrierungseinstieg — auch bei reinem
+`GetStatusAsync` — still und unauditiert, und die Fondslupe-Statusschnittstelle rief die Bibliothek unbedingt
+auf, nachdem sie denselben Lock gerade als blockierend ermittelt hatte. Der kontrollierte Resetpfad war dadurch
+entwaffnet und die dokumentierte Sperrzusage für veraltete Locks faktisch unhaltbar.
+
+Die kleinräumige Korrektur entkoppelt den Statuspfad von der Bibliotheksreconciliation
+(`UpdateOrchestrationService.GetStatusAsync` plus neue `CreateBlockedStatusSnapshotAsync`): Solange die eigene
+Reconciler-Erkenntnis einen Installationslock oder nicht importierte Ergebnisevidenz meldet, wird der
+Bibliotheksorchestrierer gar nicht erst betreten. Der blockierte Status wird stattdessen aus der dekompiliert
+als nebeneffektfrei verifizierten `AutoUpdateStatusService`-Zustandsablage (reine Zustandsdatei-Lesung, keine
+Reconciliation, kein Lock-Zugriff) und den physischen Lock-Evidenzen der Paketablage beantwortet; der
+maschinell lesbare Code unterscheidet frisch (`UPDATE_LOCK_ACTIVE`) von veraltet/kontrolliert aufzulösen
+(`UPDATE_LOCK_STALE`). Zusätzlich unterliegt die statuslesende Nachschau nach Bibliotheksoperationen
+(`SafeGetStatusAsync`) jetzt derselben Lock-Evidenzen-Prüfung, weil ein während eines langlaufenden Schritts
+über die Veraltungshorizont gelangter Lock dort denselben unauditierten Löschneffekt auslösen könnte.
+Die Ablehnungspfade von Check/Download/Apply und des automatischen Laufs wurden erneut statisch verifiziert:
+Die Lock-Prüfung liegt vor jedem Bibliothekseintritt; `ResetLockAsync` nutzt ausschließlich nebeneffektfreie
+Paketablagen-Leser plus den eigenen auditierten `DeleteLockAsync`-Aufruf und bleibt der einzige
+Entfernungspfad. Die dokumentierte Garantie in `docs/installation/installation.md` bleibt unverändert bestehen
+und ist jetzt erst wahr; der Statuspfad ist dort präzisiert.
+
 ## Korrekturstand nach zweiter negativer unabhängiger Abnahme
 
 Die erste Korrektur hatte die Check→Download-Schrittlücke geschlossen und einen echten Datei-/Datenbank-Rollbackpfad
@@ -70,7 +95,7 @@ Keine offenen Planfragen.
 | 2.1 | **erfüllt lokal** | `DatabasePersistenceStep2Tests.RepeatedInitialize_AfterProcessLikeRecreation_PreservesOperationalDataAndMigrationCount`; zusätzlich reale Anwendungsausführung mit zwei Starts: Migrationen 1/2 blieben einmalig, Sentinel und acht Update-Einstellungen blieben erhalten. |
 | 2.2 | **erfüllt lokal** | `DatabaseBackupServiceTests` (7 Tests); Dokumentation in `docs/installation/installation.md` und `docs/help/grundgeruest.md`. |
 | 2.3 | **erfüllt lokal** | `UpdateOrchestrationServiceTests.SeparatedOperations_CallLibraryBoundaryAndAuditTheirOwnStates`, `LibraryFailure_IsTranslatedToStableMachineReadableApplicationError`, `LibraryException_IsTranslatedInsteadOfEscaping`. |
-| 2.4 | **erfüllt lokal** | `LocalReleaseSourceContractTests` für Hash/Größe/ZIP/Downloadabbruch/Manifest; `ParallelManualAndAutomaticRequests_UseSingleLockAndRejectSecondWithoutDoubleInstall`; zusätzlich `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary` für die frühere Schrittlücke; `FreshDiskInstallationLock_RejectsCheckDownloadAndApplyBeforeLibraryBoundary` und `HeldApplicationCrossProcessOperationLock_RejectsOperationsAcrossProcessBoundary` für den detachierten bzw. prozessübergreifenden Zeitraum; `FreshLockReset_IsRejectedAndStaleLockReset_IsAuditedWithoutDoubleInstall`; `UpdateWorkspaceLockTests`. |
+| 2.4 | **erfüllt lokal** | `LocalReleaseSourceContractTests` für Hash/Größe/ZIP/Downloadabbruch/Manifest; `ParallelManualAndAutomaticRequests_UseSingleLockAndRejectSecondWithoutDoubleInstall`; zusätzlich `AutomaticRun_HoldsContinuousLockAcrossCheckDownloadBoundary` für die frühere Schrittlücke; `FreshDiskInstallationLock_RejectsCheckDownloadAndApplyBeforeLibraryBoundary` und `HeldApplicationCrossProcessOperationLock_RejectsOperationsAcrossProcessBoundary` für den detachierten bzw. prozessübergreifenden Zeitraum; `FreshLockReset_IsRejectedAndStaleLockReset_IsAuditedWithoutDoubleInstall`; `StaleLibraryLock_SurvivesStatusReadsUntilControlledAuditedReset_RealLibraryProbe` (reale msTools-Instanzen, nicht-vakuum per Mutationsprobe); `UpdateWorkspaceLockTests`. |
 | 2.5 | **erfüllt lokal** | `SettingsAndHistory_SurviveProcessLikeStoreRecreation`, `AbortedOperationBeforeInstallation_LeavesExplainedHistoryRatherThanHalfInstalledState`, `SuccessfulDetachedInstallationMarker_ReconcilesFinalApplyWithoutDuplicatingPreservedBackup` und `RollbackDetachedInstallationMarker_ReconcilesCompleteAuditExactlyOnceAfterDatabaseRestore`. |
 | 2.6 | **erfüllt im Schrittumfang; externer Rest offen** | Es wird kein realer Update-Erfolg behauptet. Lokale Nachweise nutzen Fakes/Fixtures; die externe Kette ist in `pending-verification.md` registriert. |
 | 2.7 | **erfüllt lokal** | Repo-lokale `.nupkg`, `NuGet.config` ohne Zugangsdaten, erfolgreicher Restore/Build/Test sowie grüner PR-Security-/Build-Lauf für den ersten Implementierungsstand; Endstand lokal erneut gebaut und getestet. |

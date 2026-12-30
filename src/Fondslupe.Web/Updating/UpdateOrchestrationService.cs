@@ -15,6 +15,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     private readonly UpdateHistoryStore _history;
     private readonly DatabaseBackupService _backupService;
     private readonly IAutoUpdatePackageStore _packageStore;
+    private readonly AutoUpdateStatusService _statusService;
     private readonly UpdateInstallationReconciler _installationReconciler;
     private readonly Func<UpdateOperationKind, CancellationToken, Task>? _automaticStepTransition;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
@@ -24,6 +25,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     /// <param name="history">The persistent update audit store.</param>
     /// <param name="backupService">The mandatory pre-update database backup service.</param>
     /// <param name="packageStore">The msTools package store exposing lock and workspace state.</param>
+    /// <param name="statusService">The side-effect-free msTools status service used when the orchestrator must not be entered.</param>
     /// <param name="automaticStepTransition">Optional test seam invoked while the continuous automatic-run lock remains held.</param>
     /// <param name="installationReconciler">Optional shared cross-process installation-state reconciler.</param>
     public UpdateOrchestrationService(
@@ -31,6 +33,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
         UpdateHistoryStore history,
         DatabaseBackupService backupService,
         IAutoUpdatePackageStore packageStore,
+        AutoUpdateStatusService statusService,
         Func<UpdateOperationKind, CancellationToken, Task>? automaticStepTransition = null,
         UpdateInstallationReconciler? installationReconciler = null)
     {
@@ -38,6 +41,7 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
         _history = history;
         _backupService = backupService;
         _packageStore = packageStore;
+        _statusService = statusService;
         _automaticStepTransition = automaticStepTransition;
         _installationReconciler = installationReconciler ?? new UpdateInstallationReconciler(packageStore, history);
     }
@@ -48,8 +52,16 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
         try
         {
             var blockingReason = await _installationReconciler.GetBlockingReasonAsync(cancellationToken);
+            if (blockingReason is not null)
+            {
+                return await CreateBlockedStatusSnapshotAsync(blockingReason, cancellationToken);
+            }
+
+            // No installation lock and no unreconciled installation evidence exists. Only now is entering the
+            // library orchestrator safe: its unconditional status reconciliation cannot delete a stale lock,
+            // because none exists — verified immediately above through the same package-store evidence.
             var status = await _updater.GetStatusAsync(cancellationToken);
-            var snapshot = new UpdateStatusSnapshot(
+            return new UpdateStatusSnapshot(
                 status.State.ToString(),
                 status.InstalledVersion,
                 status.AvailableVersion,
@@ -59,14 +71,6 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
                 status.LastError,
                 status.LastErrorCode?.ToString(),
                 DateTimeOffset.UtcNow);
-            return blockingReason is null
-                ? snapshot
-                : snapshot with
-                {
-                    IsLocked = true,
-                    LastError = snapshot.LastError ?? blockingReason,
-                    LastErrorCode = snapshot.LastErrorCode is null or "None" ? "UPDATE_LOCK_ACTIVE" : snapshot.LastErrorCode,
-                };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -81,6 +85,55 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
                 "UPDATE_STATUS_UNAVAILABLE",
                 DateTimeOffset.UtcNow);
         }
+    }
+
+    /// <summary>
+    /// Answers the status while a cross-process installation state blocks update operations — without entering
+    /// the library orchestrator. msTools 0.11.0-rc.8 reconciles its status on every orchestrator entry, including
+    /// pure status reads, and unconditionally deletes any lock it considers stale. Routing the blocked read through
+    /// the orchestrator would therefore remove a stale installation lock silently and without audit, disarming the
+    /// controlled reset path. Instead the honest persisted state is loaded through the side-effect-free status
+    /// service (a pure state-file read without reconciliation) and combined with the package store's own lock
+    /// evidence. The physical lock remains untouched; only the audited reset path may remove it.
+    /// </summary>
+    /// <param name="blockingReason">The blocking reason determined by the installation-state reconciler.</param>
+    /// <param name="cancellationToken">A token to observe for cancellation requests.</param>
+    /// <returns>The honest machine-readable blocked status snapshot.</returns>
+    private async Task<UpdateStatusSnapshot> CreateBlockedStatusSnapshotAsync(string blockingReason, CancellationToken cancellationToken)
+    {
+        AutoUpdateStatusSnapshot? libraryStatus = null;
+        try
+        {
+            await _statusService.EnsureLoadedAsync(cancellationToken);
+            libraryStatus = _statusService.GetSnapshot();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The persisted library state is optional context. The blocking lock evidence below is the
+            // operative truth of this snapshot and must be reported even when the state file is unreadable.
+        }
+
+        DateTimeOffset? lockCreatedAt;
+        try
+        {
+            lockCreatedAt = await _packageStore.GetLockCreatedAtAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            lockCreatedAt = null;
+        }
+
+        var lockIsStale = lockCreatedAt.HasValue && _packageStore.IsLockStale(lockCreatedAt.Value);
+        return new UpdateStatusSnapshot(
+            libraryStatus?.State.ToString() ?? "Unknown",
+            libraryStatus?.InstalledVersion,
+            libraryStatus?.AvailableVersion,
+            libraryStatus?.LastCheckedAt,
+            IsLocked: true,
+            lockCreatedAt ?? libraryStatus?.LockCreatedAt,
+            blockingReason,
+            lockIsStale ? "UPDATE_LOCK_STALE" : "UPDATE_LOCK_ACTIVE",
+            DateTimeOffset.UtcNow);
     }
 
     /// <inheritdoc />
@@ -526,6 +579,17 @@ public sealed class UpdateOrchestrationService : IUpdateOrchestration
     {
         try
         {
+            // Never enter the library orchestrator while any installation lock exists: its unconditional status
+            // reconciliation deletes locks it considers stale — even the fresh lock of the just-launched detached
+            // installation once it crosses the (possibly very short) staleness horizon during a long-running step.
+            // Without a lock file the reconciliation cannot remove one, so the orchestrator read is safe.
+            var lockCreatedAt = await _packageStore.GetLockCreatedAtAsync(cancellationToken);
+            if (lockCreatedAt.HasValue)
+            {
+                await _statusService.EnsureLoadedAsync(cancellationToken);
+                return _statusService.GetSnapshot();
+            }
+
             return await _updater.GetStatusAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
