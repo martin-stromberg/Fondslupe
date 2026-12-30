@@ -5,7 +5,7 @@ Branch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-ze
 | # | Titel | Abhängigkeiten | Branch | Status | Verifikation |
 |---|-------|----------------|--------|--------|--------------|
 | 1 | Auslieferungs- und Betriebsgrundgerüst mit Health | Keine | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-1-auslieferungs-betriebsgrundgeruest` | Fertig | ungeprüft |
-| 2 | Persistenter Kopfkern und Update-Orchestrierung | 1 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-2-persistenz-update-orchestrierung` | Blockiert | ungeprüft |
+| 2 | Persistenter Kopfkern und Update-Orchestrierung | 1 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-2-persistenz-update-orchestrierung` | In Arbeit | ungeprüft |
 | 3 | Einheitliche Client-Sicherheit, CLI-Provisionierung, geschützte Update-API und MCP-Updatezugang | 1, 2 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-3-client-security-cli-update-mcp` | Offen | ungeprüft |
 | 4 | Snapshot-, Validierungs- und Zustandskern | 1, 2 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-4-snapshot-validierungskern` | Offen | ungeprüft |
 | 5 | ISIN-API-Vertrag ohne echte Emittentenabrufe | 1, 2, 3, 4 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-5-isin-api-vertrag` | Offen | ungeprüft |
