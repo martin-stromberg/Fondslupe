@@ -405,12 +405,12 @@ public sealed class HsbcHoldingsAdapterTests
     }
 
     /// <summary>
-    /// ExcelDataReader walks the mini-FAT while opening the compound document even when the
-    /// selected workbook is a regular stream. The guard therefore validates an existing mini-FAT
-    /// eagerly; a cyclic mini-FAT must not reach the downstream reader as a parser-cost differential.
+    /// The mini-FAT is container structure even when the selected workbook is a regular stream.
+    /// The guard therefore validates an existing mini-FAT eagerly; a cyclic mini-FAT must make
+    /// the whole container fail closed instead of remaining hidden in an importable workbook.
     /// </summary>
     [Fact]
-    public async Task CyclicMiniFatInRegularWorkbookFile_FailsBeforeDownstreamReader()
+    public async Task CyclicMiniFatInRegularWorkbookFile_FailsClosed()
     {
         var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
         BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(60, 4), 416); // first mini-FAT sector
@@ -425,6 +425,109 @@ public sealed class HsbcHoldingsAdapterTests
         Assert.Equal("invalid-format", exception.ErrorCode);
         Assert.Contains("sector chain is broken or cyclic", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// A declared-length stream chain is exact in valid CFB. If the workbook chain continues
+    /// after the byte count has been reached, those extra sectors are not benign padding: they
+    /// are a malformed allocation chain and, in the worst case, a cycle beyond the bytes the
+    /// value reader would consume. The strict extractor must reject the continuation at the
+    /// final declared sector instead of ignoring everything after the logical stream length.
+    /// </summary>
+    [Fact]
+    public async Task WorkbookChainContinuingBeyondDeclaredLength_FailsClosed()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        WriteProbeFatEntry(probe, 415, 416); // the 416-sector workbook chain now continues into the neutral stream chain
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("continues beyond its declared length", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// The inverse allocation-chain corruption: the declared workbook length needs 416 sectors,
+    /// but the chain already ends after 415. Even if enough leading BIFF bytes exist to look
+    /// plausible, the compound container does not physically deliver the declared stream and is
+    /// corruption rather than a shortened workbook.
+    /// </summary>
+    [Fact]
+    public async Task WorkbookChainEndingBeforeDeclaredLength_FailsClosed()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        WriteProbeFatEntry(probe, 414, 0xFFFFFFFE); // end one sector before the declared 212992-byte workbook is complete
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("ends before its declared length", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// CreateBinaryReader auto-detects compound documents by their first bytes. Because the
+    /// extraction architecture deliberately passes raw BIFF, a Workbook stream beginning with
+    /// the OLE signature would otherwise re-enter the tolerant compound parser as a nested
+    /// container. That shape is impossible for a valid BIFF BOF header and must fail closed.
+    /// </summary>
+    [Fact]
+    public async Task NestedOleSignatureInsideExtractedWorkbook_FailsClosedBeforeBinaryReader()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.GoldenFile);
+        var workbookOffset = FindRegularWorkbookStreamOffset(probe);
+        Assert.Equal(0x09, probe[workbookOffset]); // valid BIFF BOF low byte before mutation
+        new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }.CopyTo(probe, workbookOffset);
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("nested OLE compound document", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    private static int FindRegularWorkbookStreamOffset(byte[] probe)
+    {
+        var directorySector = BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(48, 4));
+        var directoryOffset = 512 + ((int)directorySector * 512);
+        for (var entryOffset = directoryOffset; entryOffset + 128 <= directoryOffset + 512; entryOffset += 128)
+        {
+            var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(probe.AsSpan(entryOffset + 64, 2));
+            if (nameLength < 2)
+            {
+                continue;
+            }
+
+            var name = Encoding.Unicode.GetString(probe, entryOffset, nameLength - 2).TrimEnd('\0');
+            if (!string.Equals(name, "Workbook", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var startSector = BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(entryOffset + 116, 4));
+            var streamSize = BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(entryOffset + 120, 4));
+            Assert.True(streamSize >= 4096, "The golden workbook must be a regular FAT stream for this byte-level mutation.");
+            return 512 + ((int)startSector * 512);
+        }
+
+        throw new InvalidOperationException("The golden fixture does not expose a Workbook entry in its first directory sector.");
+    }
+
+    private static void WriteProbeFatEntry(byte[] probe, int fatEntryIndex, uint value)
+    {
+        const int entriesPerSector = 128;
+        var difatSlot = fatEntryIndex / entriesPerSector;
+        var fatSector = BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(76 + (difatSlot * 4), 4));
+        Assert.NotEqual(0xFFFFFFFFu, fatSector);
+        var offset = 512 + ((int)fatSector * 512) + ((fatEntryIndex % entriesPerSector) * 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(offset, 4), value);
     }
 
     private static int CountByteSequence(byte[] bytes, byte[] sequence)

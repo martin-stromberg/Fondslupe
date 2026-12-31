@@ -21,19 +21,36 @@ internal static class BiffWorkbookStructureGuard
     private const ushort FormulaRecordV3 = 0x0206;
     private const ushort FormulaRecordV4 = 0x0406;
 
+    private static readonly byte[] OleCompoundMagic = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+
     /// <summary>
-    /// Throws a controlled <see cref="AdapterException"/> when the OLE compound document's
-    /// Workbook stream carries any formula cell record.
+    /// Extracts the one unambiguous Workbook stream and throws a controlled
+    /// <see cref="AdapterException"/> when the container is malformed or the stream carries any
+    /// formula cell record. The returned raw BIFF bytes are the only bytes passed to the value
+    /// reader, so the tolerant downstream OLE implementation is not part of the importing path.
     /// </summary>
-    public static void ThrowIfWorkbookContainsFormulas(byte[] oleCompoundDocument)
+    public static byte[] ExtractValidatedWorkbookStream(byte[] oleCompoundDocument)
     {
         var workbookStream = OleCompoundDocumentReader.ReadStream(oleCompoundDocument, "Workbook", "Book");
+        if (workbookStream.Length >= OleCompoundMagic.Length
+            && workbookStream.AsSpan(0, OleCompoundMagic.Length).SequenceEqual(OleCompoundMagic))
+        {
+            // CreateBinaryReader auto-detects compound input. A nested OLE container inside the
+            // extracted stream must never re-enter that tolerant parser: valid Workbook streams
+            // start with a BIFF BOF record, so an OLE signature here is structural corruption.
+            throw new AdapterException(
+                "invalid-format",
+                "The HSBC workbook stream starts with a nested OLE compound document instead of a raw BIFF workbook header.");
+        }
+
         if (ContainsFormulaRecord(workbookStream))
         {
             throw new AdapterException(
                 "invalid-format",
                 "The HSBC workbook contains formula cells; the verified export delivers plain values only, so formulas are treated as corruption instead of trusting or dropping their cached results.");
         }
+
+        return workbookStream;
     }
 
     /// <summary>
@@ -64,9 +81,9 @@ internal static class BiffWorkbookStructureGuard
 /// Minimal, strictly bounded reader for the unambiguous OLE compound-document subset accepted
 /// for this single-purpose extraction: regular FAT chains, the mini stream/mini-FAT for small
 /// streams, version-4 sector sizes and exact DIFAT chains. It is deliberately stricter than a
-/// general OLE reader. Whenever ExcelDataReader's tolerant linear first-match behavior could
-/// diverge from this guard (duplicate or non-stream workbook objects, unexpected root layout),
-/// the container is corruption and fails closed; no directory-tree or orphan semantics are guessed.
+/// general OLE reader. Duplicate or non-stream workbook objects, unexpected root layouts and
+/// inexact allocation chains are ambiguous container corruption and fail closed; no
+/// directory-tree or orphan semantics are guessed.
 /// </summary>
 internal static class OleCompoundDocumentReader
 {
@@ -135,10 +152,9 @@ internal static class OleCompoundDocumentReader
             miniStream = ReadChain(document, fat, sectorSize, rootStartSector, rootStreamSize);
         }
 
-        // ExcelDataReader walks the mini-FAT while opening the compound document, even when the
-        // selected workbook is a regular stream. Validate that chain eagerly as well; otherwise a
-        // cyclic or length-mismatched mini-FAT could pass this guard and offload an unbounded
-        // parser differential/CPU cost into the downstream reader.
+        // The mini-FAT is container structure even when the selected workbook is a regular
+        // stream. Validate that chain eagerly as well; otherwise a cyclic or length-mismatched
+        // mini-FAT could remain hidden in an otherwise importable malformed container.
         uint[]? miniFat = null;
         if (firstMiniFatSector != EndOfChain || miniFatSectorCount > 0)
         {
@@ -377,9 +393,29 @@ internal static class OleCompoundDocumentReader
 
     private static byte[] ReadChain(byte[] document, uint[] fat, int sectorSize, uint startSector, long? exactSize)
     {
-        if (startSector is EndOfChain or FreeSector)
+        if (exactSize == 0)
         {
+            if (startSector != EndOfChain)
+            {
+                throw Invalid("The OLE empty stream declares a sector chain.");
+            }
+
             return Array.Empty<byte>();
+        }
+
+        if (startSector == EndOfChain)
+        {
+            if (exactSize is > 0)
+            {
+                throw Invalid("The OLE stream chain ends before its declared length.");
+            }
+
+            return Array.Empty<byte>();
+        }
+
+        if (startSector == FreeSector)
+        {
+            throw Invalid("The OLE sector chain starts at an unallocated sector.");
         }
 
         using var output = new MemoryStream();
@@ -394,17 +430,28 @@ internal static class OleCompoundDocumentReader
 
             var sectorBytes = ReadSector(document, sectorSize, sector);
             output.Write(sectorBytes, 0, sectorBytes.Length);
+            var nextSector = fat[sector];
             if (exactSize is not null && output.Length >= exactSize.Value)
             {
+                if (nextSector != EndOfChain)
+                {
+                    throw Invalid("The OLE stream chain continues beyond its declared length.");
+                }
+
                 break;
             }
 
-            sector = fat[sector];
+            sector = nextSector;
         }
 
         var bytes = output.ToArray();
-        if (exactSize is not null && exactSize.Value <= bytes.Length)
+        if (exactSize is not null)
         {
+            if (bytes.Length < exactSize.Value)
+            {
+                throw Invalid("The OLE stream chain ends before its declared length.");
+            }
+
             Array.Resize(ref bytes, (int)exactSize.Value);
         }
 
@@ -413,6 +460,26 @@ internal static class OleCompoundDocumentReader
 
     private static byte[] ReadMiniChain(byte[] miniStream, uint[] miniFat, int miniSectorSize, uint startSector, long exactSize)
     {
+        if (exactSize == 0)
+        {
+            if (startSector != EndOfChain)
+            {
+                throw Invalid("The OLE empty stream declares a mini sector chain.");
+            }
+
+            return Array.Empty<byte>();
+        }
+
+        if (startSector == EndOfChain)
+        {
+            throw Invalid("The OLE mini stream chain ends before its declared length.");
+        }
+
+        if (startSector == FreeSector)
+        {
+            throw Invalid("The OLE mini sector chain starts at an unallocated sector.");
+        }
+
         using var output = new MemoryStream();
         var sector = startSector;
         var visitedSectors = new HashSet<uint>();
@@ -430,15 +497,22 @@ internal static class OleCompoundDocumentReader
             }
 
             output.Write(miniStream, (int)offset, miniSectorSize);
-            sector = miniFat[sector];
+            var nextSector = miniFat[sector];
+            if (output.Length >= exactSize && nextSector != EndOfChain)
+            {
+                throw Invalid("The OLE mini stream chain continues beyond its declared length.");
+            }
+
+            sector = nextSector;
         }
 
         var bytes = output.ToArray();
-        if (exactSize <= bytes.Length)
+        if (bytes.Length < exactSize)
         {
-            Array.Resize(ref bytes, (int)exactSize);
+            throw Invalid("The OLE mini stream chain ends before its declared length.");
         }
 
+        Array.Resize(ref bytes, (int)exactSize);
         return bytes;
     }
 

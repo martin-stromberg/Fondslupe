@@ -127,17 +127,17 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 
 | Prüfung | Ergebnis |
 |---|---|---|
-| `dotnet test` (vollständig, Debug) | **300/300 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test` (vollständig, Debug) | **303/303 bestanden**, 0 Fehler, 0 übersprungen |
 | `npm run test:release` | **33/33 bestanden** |
 | `dotnet format --verify-no-changes` | **sauber**, Exit 0 |
 | `git diff --check` | **sauber**, Exit 0 |
 | `dotnet list package --vulnerable --include-transitive` | keine anfälligen Pakete gemeldet |
 
-### Neue Tests des dritten Korrekturdurchlaufs (12 netto)
+### Neue Tests des dritten Korrekturdurchlaufs (15 netto)
 
 | Testdatei | Tests | Inhalt |
 |---|---|---|
-| `HsbcHoldingsAdapterTests` | +6 | Exakte OLE-Duplikatprobe verwirft fail-closed; Nicht-Stream-Workbook-Objekt verwirft fail-closed; Verzeichnis ohne führende Root verwirft fail-closed; nicht null-terminierter Workbook-Verzeichnisname verwirft fail-closed; zyklische Mini-FAT wird vor dem Downstream-Reader verworfen; exakte 4608-Byte-DIFAT-Self-loop-Amplifikationsprobe mit harter Laufzeit- (`<2s`) und Allokationsgrenze (`<16MiB`) |
+| `HsbcHoldingsAdapterTests` | +9 | Exakte OLE-Duplikatprobe verwirft fail-closed; Nicht-Stream-Workbook-Objekt verwirft fail-closed; Verzeichnis ohne führende Root verwirft fail-closed; nicht null-terminierter Workbook-Verzeichnisname verwirft fail-closed; zyklische Mini-FAT verwirft fail-closed; exakte 4608-Byte-DIFAT-Self-loop-Amplifikationsprobe mit harter Laufzeit- (`<2s`) und Allokationsgrenze (`<16MiB`); über deklarierte Länge fortgesetzte beziehungsweise vorzeitig endende Workbook-Ketten verwerfen fail-closed; eine OLE-Signatur am Anfang des extrahierten Workbook-Streams verhindert den Wiedereintritt in die Compound-Autoerkennung |
 | `AdapterMetadataScanTests` | +6 | Assemblyweite Erkennung eines HTTP-Hilfstyps außerhalb des Adapter-Namespace, `NativeLibrary` ohne `DllImport`, `HttpClient` als generischem Argument (assemblyweit und direkt), nicht enumerate-abhängiger `Ping`-Netzfähigkeit sowie `HttpClient` in einem `typeof()`-Attributargument |
 
 ### Unabhängige Probe-Verifikation des dritten Korrekturdurchlaufs

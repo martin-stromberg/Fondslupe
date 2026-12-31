@@ -117,14 +117,13 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
         referenceDate = default;
         try
         {
-            // Structural corruption evidence beneath the cell-value layer: the verified HSBC
-            // export is machine-generated without a single formula, so any FORMULA record is
-            // rejected before value reading — a formula must never impersonate a typed value
-            // through its cached result nor degrade to fake emptiness when uncached.
-            BiffWorkbookStructureGuard.ThrowIfWorkbookContainsFormulas(body);
-
-            using var stream = new MemoryStream(body, writable: false);
-            using var reader = ExcelReaderFactory.CreateReader(stream);
+            // The bounded guard is the only OLE parser in the importing path. It extracts the
+            // one unambiguous Workbook stream and rejects FORMULA records beneath the cell-value
+            // layer; ExcelDataReader then receives that stream as raw BIFF instead of parsing the
+            // untrusted compound container a second time with more tolerant OLE semantics.
+            var workbookBytes = BiffWorkbookStructureGuard.ExtractValidatedWorkbookStream(body);
+            using var stream = new MemoryStream(workbookBytes, writable: false);
+            using var reader = ExcelReaderFactory.CreateBinaryReader(stream);
             do
             {
                 if (!string.Equals(reader.Name, "Report", StringComparison.Ordinal))

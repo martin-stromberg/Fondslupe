@@ -345,24 +345,33 @@ Bequemlichkeit, sondern aus der Prüfung der vier autorisierten Alternativen:
    liefert weiterhin ein OLE/BIFF-Dokument. Es gibt keine dokumentierte robustere Alternativquelle
    an diesem Endpunkt. Ein selbst erfundener Format-/Quellenwechsel wäre zudem fachlich eine andere
    Quelle und nicht mit AK 6.2/6.5 vereinbar.
-4. **Radikale Vereinfachung umgesetzt.** Der verbleibende Guard hat keine freie OLE-Semantik mehr:
-   Er akzeptiert nur eine eindeutige Workbook-/Book-Streamobjektauswahl im erwarteten
-   Root/Verzeichnislayout, exakt deklarierte und physikalisch mögliche FAT/DIFAT-Strukturen,
-   deduplizierte Sektorverweise, zyklenfreie Ketten und eine harte FAT-Obergrenze. Allocationen
-   sind damit linear zur bereits im Speicher liegenden Eingabe statt deklarativ multiplizierbar.
-   Der BIFF-Teil ist weiterhin nur ein längenpräfixierter Recordwalk ohne Rekursion,
-   interpretierte Formelgrammatik oder dynamische Struktur.
+4. **Radikale Vereinfachung umgesetzt und in der finalen Gegenprüfung weiter verschärft.** Der
+   verbleibende Guard hat keine freie OLE-Semantik mehr: Er akzeptiert nur eine eindeutige
+   Workbook-/Book-Streamobjektauswahl im erwarteten Root/Verzeichnislayout, exakt deklarierte und
+   physikalisch mögliche FAT/DIFAT-Strukturen, deduplizierte Sektorverweise, zyklenfreie Ketten,
+   exakt zur Streamlänge passende Sektor-/Minisektorketten und eine harte FAT-Obergrenze.
+   Allocationen sind damit linear zur bereits im Speicher liegenden Eingabe statt deklarativ
+   multiplizierbar. Entscheidend ist die anschließende Schnittstellenreduktion: Der Guard ist
+   der **einzige OLE-Parser** im Importpfad. Er übergibt die extrahierten Workbook-Bytes als
+   rohen BIFF-Stream an `ExcelReaderFactory.CreateBinaryReader`; die tolerantere
+   Compound-Document-Implementierung von ExcelDataReader parst den unvertrauenswürdigen Container
+   also nicht noch ein zweites Mal. Weil `CreateBinaryReader` compound Input an den ersten Bytes
+   auto-erkennt, verwirft der Guard zusätzlich jeden extrahierten Workbook-Stream, der selbst mit
+   der OLE-Signatur beginnt: Ein gültiger BIFF-Stream beginnt mit BOF, ein verschachtelter
+   Compound-Container wäre sonst ein Wiedereintritt in genau die ausgeschlossene Parserfläche.
+   Der BIFF-Teil des Guards bleibt nur ein längenpräfixierter
+   Recordwalk ohne Rekursion, interpretierte Formelgrammatik oder dynamische Struktur.
 
-Begründung der verbleibenden Ausschlusslage: Die Quellinspektion von ExcelDataReader 3.9
-zeigt abweichend von der pauschalen Baumannahme eine lineare `FindEntry`-Suche über alle
+Begründung der verbleibenden Ausschlusslage: Die Quellinspektion von ExcelDataReader 3.9 zeigt
+abweichend von der pauschalen Baumannahme eine lineare `FindEntry`-Suche über alle
 Verzeichniseinträge mit `OrdinalIgnoreCase`, ohne Objekttyp- oder Baumerreichbarkeitsprüfung;
-`RootEntry` ist dort ebenfalls schlicht der erste Verzeichnisslot. Bei genau einem akzeptierten
-`Workbook`/`Book`-Streamobjekt im erwarteten Rootlayout liest der Guard daher zwingend dieselben
-Bytes wie der produktive Reader. Abweichende Baum-/Verwaist-/Objekttyp-Semantiken existieren nur
-bei Mehrdeutigkeit oder Containerkorruption, und genau diese wird jetzt fail-closed verworfen
-statt ratend aufgelöst. Die früheren amplifizierenden Wachstumspunkte (DIFAT-Wiederholungen,
-FAT-Relektüre, Kettenzyklen) sind entweder vor der ersten vergrößernden Allocation strukturell
-unmöglich oder werden beim ersten Wiedersehen eines Sektors abgebrochen. Der Guard beansprucht
+`RootEntry` ist dort ebenfalls schlicht der erste Verzeichnisslot. Diese toleranten Semantiken
+sind jetzt nicht mehr ausführende Importpfad-Konkurrenz, wohl aber der Beleg dafür, dass freie
+OLE-Auslegung mehrdeutig ist. Deshalb werden Duplikate, Objekttyp-/Rootabweichungen, malformede
+Namen und nicht exakte Ketten fail-closed verworfen statt ratend aufgelöst. Die früheren
+amplifizierenden Wachstumspunkte (DIFAT-Wiederholungen, FAT-Relektüre, Kettenzyklen, Ketten
+hinter der deklarierten Streamlänge) sind entweder vor der ersten vergrößernden Allocation
+strukturell unmöglich oder werden beim ersten verbotenen Sektor abgebrochen. Der Guard beansprucht
 ausdrücklich **keine** vollständige OLE-Implementierung; jede nicht eindeutige Struktur ist
 Korruption. Das ist hier fachlich tragbar, weil die verifizierte HSBC-Quelle maschinell erzeugte,
 einfache Arbeitsmappen ohne Formeln liefert.
@@ -379,8 +388,9 @@ ersten Verzeichnisslot als Root verwendet. Ebenso sind nicht null-terminierte od
 malformede Verzeichnisnamen Korruption: ExcelDataReader dekodiert die deklarierte Länge ohne
 Terminatoreprüfung, während ein tolerant übersetzender Guard denselben Kandidaten sonst
 versehentlich überspringen und ein neutrales Duplikat scannen könnte. Es gibt kein „letzter Treffer gewinnt" und keine
-abweichende Mini-Stream-Auswahl mehr. Bei genau einem eindeutigen Streamobjekt deckt sich die
-Auswahl mit der produktiv verwendeten ExcelDataReader-Auswahl.
+abweichende Mini-Stream-Auswahl mehr. Bei genau einem eindeutigen Streamobjekt ist der Guard die
+alleinige, deterministische Streamauswahl; die tolerante ExcelDataReader-OLE-Auswahl ist seit der
+Raw-BIFF-Übergabe nicht mehr Teil des Importpfads.
 
 Regression mit der exakten Prüfer-Probe als committed, personenmetadatenfreiem Strukturartefakt
 (`tests/Fondslupe.Tests/Holdings/Fixtures/hsbc-ole-duplicate-workbook-formula-probe.xls`,
@@ -415,16 +425,29 @@ Umsetzung am selben Guard:
   Strukturprüfungen als fest dimensioniertes Array;
 - reguläre Ketten und Mini-Ketten benutzen jetzt Visited-Mengen: Der erste bereits gesehene Sektor
   bricht ab, sodass selbst zyklische FAT-Inhalte keine wiederholte Ausgabe aufblasen können;
+- eine deklarierte Streamkette ist exakt: Sie darf weder vor Erreichen der Streamlänge enden noch
+  danach weiterlaufen. Dadurch ist auch ein Zyklus jenseits der logischen Streamlänge keine
+  akzeptierte, später eskalierende Containerstruktur mehr;
 - die Mini-FAT-Länge muss exakt ihrer deklarierten Sektorzahl entsprechen; eine vorhandene
-  Mini-FAT wird bereits vor der Workbook-Auswahl validiert, weil ExcelDataReader sie beim
-  Containeröffnen auch dann läuft, wenn der Workbook-Stream regulär ist.
+  Mini-FAT wird bereits vor der Workbook-Auswahl validiert. Nach der Raw-BIFF-Übergabe ist das
+  keine Reader-Differentialabwehr mehr, sondern eine eigenständige Integritätsbedingung des
+  einzigen Containerparsers.
 
 Regression `DifatSelfLoopAmplificationProbe_FailsBeforeAllocationGrowth` benutzt die Prüferform:
 4608 Bytes, 4096-Byte-Sektoren, maximale FAT-Sektorzahl, DIFAT-Self-loop und wiederholte Referenzen.
 Der Test erwartet nicht nur irgendeine äußere Fehlerhülle, sondern die frühe physikalische
 Strukturdiagnose plus harte Laufzeit- (`<2s`) und per-Thread-Allocationsgrenze (`<16MiB`). Der
 gemessene gefilterte Lauf der zentralen OLE-Regressionen lag bei etwa 40 ms; die zyklische
-Mini-FAT-Regression liegt bei etwa 20 ms.
+Mini-FAT-Regression liegt bei etwa 20 ms. Die finale Gegenprüfung ergänzt zwei nicht-vakuöse
+Kettenlängen-Regressionen auf der Prüfer-Probe: `WorkbookChainContinuingBeyondDeclaredLength_FailsClosed`
+verlängert die 416-Sektor-Workbook-Kette genau an ihrem letzten deklarierten Glied in die neutrale
+Nebenkette, und `WorkbookChainEndingBeforeDeclaredLength_FailsClosed` beendet sie einen Sektor zu
+früh; beide Mutationen müssen mit der spezifischen Kettenlängendiagnose kontrolliert scheitern.
+`NestedOleSignatureInsideExtractedWorkbook_FailsClosedBeforeBinaryReader` ersetzt in der sonst
+importierbaren Golden-Datei nur die ersten acht Workbook-Streambytes durch die OLE-Signatur und
+erwartet die spezifische Nested-Container-Diagnose. Der erfolgreiche Golden-Import über denselben
+Adapterpfad ist zugleich der Positivanker dafür, dass der echte HSBC-Workbook-Stream als roher
+BIFF-Stream vollständig lesbar bleibt.
 
 ## Abweichung 3 (Metadatenscan assemblyweit, generische Argumente, Positivliste)
 
