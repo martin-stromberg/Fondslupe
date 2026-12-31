@@ -548,7 +548,7 @@ Regressionen in `tests/Fondslupe.Tests/Adapters/HsbcHoldingsAdapterTests.cs`:
   `ExactBiffOffsetFormulaBypassProbe_FailsClosedAtTheOffsetReachedFormulaRecord` (Zeilen 500-517)
   verifiziert Dateigröße, Hash, eingefügte Vier-Byte-Sequenz und FORMULA-Rohbytes und erwartet die
   Formeldiagnose bei genau einem Gateway-Abruf.
-- `generate-ole-structure-probes.py` wurde um eine einkommenslose, byteexacte Rekonstruktion dieser
+- `generate-ole-structure-probes.py` wurde um eine byte-exakte Rekonstruktion dieser
   Probe erweitert (`build_biff_offset_formula_probe`, Zeilen 171-183; Hashfixpunkt Zeilen 192-196).
   Der Generator wurde ausgeführt und erzeugte sowohl die alte OLE-Duplikatprobe als auch die neue
   Offsetprobe byteidentisch erneut; die beiden SHA-256-Werte blieben
@@ -557,7 +557,7 @@ Regressionen in `tests/Fondslupe.Tests/Adapters/HsbcHoldingsAdapterTests.cs`:
 - Hidden/very-hidden Regressionen (Zeilen 284-308), chart/macro/module-Regressionen
   (Zeilen 310-340), invalid-dt-Regression (Zeilen 342-356), nested-BOF-Regression (Zeilen 358-375),
   gezielt begehbare, aber mit Globals überlappende BOF/EOF-Insel als Overlap-Nichtvakuumtest
-  (Zeilen 377-407), Gap-Kontrolle ohne Formelopcods (Zeilen 409-428), BIFF5-Versionsmutation
+  (Zeilen 377-407), Gap-Kontrolle ohne Formelopcodes (Zeilen 409-428), BIFF5-Versionsmutation
   (Zeilen 430-445) und FILEPASS-Mutation (Zeilen 447-463). Der Golden-Import bleibt zugleich der
   Positivanker gegen Überrejecting des realen Exports.
 
@@ -588,11 +588,11 @@ Regression `ExactOleHighDwordStreamSizeProbe_FailsClosedBeforeTruncatingTheSizeT
 an `workbookEntryOffset + 124` auf high-DWORD 1. Der Test verifiziert, dass diese Bytesequence den
 von der Endprüfung gemeldeten SHA-256 `d00a29b083ac1a271880e7418b11198188fb6e9d8dd7dfdb20c812e3be7e44b7`
 ergibt, und erwartet die spezifische high-32-bit-Diagnose bei genau einem Abruf. Eine separate
-binäre Probe-Datei ist dadurch nicht nötig; der Hashanker bleibt byteexact.
+binäre Probe-Datei ist dadurch nicht nötig; der Hashanker bleibt byte-exakt.
 
 ### Befund 3: Reflection-/Expression-/Dynamic-Bypass im Metadatenscan
 
-Korrektur in `tests/Fondslupe.Tests/Adapters/AdapterMetadataScan.cs:539-697`:
+Korrektur in `tests/Fondslupe.Tests/Adapters/AdapterMetadataScan.cs:547-697`:
 
 - Typebasiert verboten sind jetzt die zentralen spätgebundenen Memberträger `MethodBase`,
   `FieldInfo`, `MethodInfo`, `ConstructorInfo`, `PropertyInfo`, `EventInfo`, `TypeInfo`,
@@ -627,10 +627,10 @@ Regressionen:
   `Type.GetMethod`/`GetProperty`, `PropertyInfo.GetValue`, `MethodInfo.Invoke` und ein kompilierter
   Expression Tree verbergen den eigentlichen Aufruf.
   `AssemblyWideScan_DetectsReflectionExpressionIndirectionWithoutAnySystemNetReference`
-  (`AdapterMetadataScanTests.cs:143-157`) erwartet alle diese Einzelnachweise und zugleich explizit
+  (`AdapterMetadataScanTests.cs:144-157`) erwartet alle diese Einzelnachweise und zugleich explizit
   kein `System.Net`-Finding — der Nachweis ist also nicht vakuum durch die Netzwerkdenylist.
 - `AssemblyWideUnsafeMarshalProbe` und `AssemblyWideScan_DetectsUnsafeAndMarshalIndirectionWithoutAnySystemNetReference`
-  (`AdapterMetadataScanTests.cs:159-169`) beweisen `Unsafe`, `Marshal`, `MemoryMarshal` und
+  (`AdapterMetadataScanTests.cs:161-169`) beweisen `Unsafe`, `Marshal`, `MemoryMarshal` und
   `GCHandle` ohne jede Netzwerktypreferenz.
 - Der Produktivscan bleibt sauber; damit ist zugleich nachgewiesen, dass die kalibrierte
   Reflection-Oberfläche die legitimen passiven `GetType().Name`/`Assembly`-Verwendungen nicht
