@@ -102,6 +102,284 @@ und keine echten Release-Nachweise. In den realen Release-Workflows werden die
 Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
 `releaseNotes` eingebettet.
 
+## Maschinelle Clients, geschützte Update-API und MCP (Schritt 3)
+
+### Kopflose Client-Provisionierung
+
+Maschinelle Clients sind von Benutzern getrennte Betriebsobjekte. Sie werden ausschließlich
+lokal auf der Zielmaschine über die im Paket enthaltene Serveranwendung verwaltet; es gibt
+keine öffentliche oder entfernt erreichbare Client-Verwaltungs-API. Das Kommando öffnet
+keinen Netzwerklistener und verwendet denselben SQLite-Sicherheitskern wie HTTP und MCP.
+
+```sh
+# Linux-Platzhalter: im entpackten/installierten Anwendungsverzeichnis
+./Fondslupe.Web clients create --name <client-name> --scopes update:control --data-directory <datenverzeichnis>
+
+# Windows-Platzhalter
+.\Fondslupe.Web.exe clients create --name <client-name> --scopes update:control --data-directory <datenverzeichnis>
+```
+
+Weitere Unterbefehle:
+
+```sh
+Fondslupe.Web clients list --data-directory <datenverzeichnis>
+Fondslupe.Web clients set-scopes --name <client-name> --add <scope[,scope]> --remove <scope[,scope]> --data-directory <datenverzeichnis>
+Fondslupe.Web clients set-ip-rules --name <client-name> --add <ip-oder-cidr> --remove <ip-oder-cidr> --data-directory <datenverzeichnis>
+Fondslupe.Web clients revoke --name <client-name> --data-directory <datenverzeichnis>
+Fondslupe.Web clients rotate --name <client-name> --data-directory <datenverzeichnis>
+Fondslupe.Web clients delete --name <client-name> --data-directory <datenverzeichnis>
+```
+
+Verbindliche Sicherheitsregeln:
+
+- `create` und `rotate` zeigen das opake Token genau einmal im Klartext in der
+  Kommandozeilenausgabe. Es besitzt 256 Bit kryptografisches Zufallsmaterial und wird
+  serverseitig ausschließlich als SHA-256-Hash gespeichert.
+- `list` und alle späteren Antworten zeigen weder Token noch Token-Hash. Rotation
+  invalidiert das vorherige Token sofort; `revoke` und `delete` wirken ab der nächsten
+  Anfrage. `delete` ist ein nicht mehr authentifizierbarer Tombstone und entfernt die
+  Audit-Historie nicht.
+- Ohne `--scopes` ist ein neuer Client vollständig gesperrt. Kein Scope impliziert einen
+  anderen; `admin` erlaubt insbesondere keine Update-Steuerung.
+- Optionale IP-Regeln sind exakte IPs oder CIDR-Bereiche und werden gegen die unmittelbar
+  beobachtete Gegenstelle geprüft. Bei Reverse-Proxy-Betrieb ist das die Proxy-Adresse;
+  eine Forwarded-IP-Auswertung ist bewusst nicht Teil dieses Schrittes. Regeländerungen
+  wirken ohne Token-Rotation bei der nächsten Anfrage.
+- Provisionierung, Scope-/IP-Änderungen, Sperrung, Rotation, Löschung sowie erlaubte und
+  abgelehnte HTTP-/MCP-Zugriffe werden mit UTC-Zeitpunkt, Oberfläche, Endpunkt,
+  Client-Zuordnung (soweit eindeutig), Ergebnis und Grund auditiert — niemals mit
+  Token-Klartext.
+
+Die serverseitige Scope-Matrix ist:
+
+| Scope | Bedeutung |
+|---|---|
+| `data:read` | künftige lesende Bestands-/Fondsstatus-Endpunkte |
+| `analysis:read` | künftige Snapshot-Historie, Änderungen und Datenanalysen |
+| `update:control` | Update-Status, Release-Prüfung, Update-Auslösung und Verlauf über HTTP/MCP |
+| `operations:read` | künftige lesende Betriebs-/Adapter-Gesundheitsdaten |
+| `operations:control` | künftige ausdrücklich einzeln freigegebene schreibende Betriebsaktionen |
+| `admin` | künftige maschinelle Verwaltungs-Endpunkte; keine impliziten Fach- oder Update-Rechte |
+
+### Geschützte Update-HTTP-API
+
+Alle folgenden Endpunkte erfordern `Authorization: Bearer <token>` eines aktiven Clients
+mit `update:control` und erlaubter unmittelbarer IP:
+
+- `GET /api/update/status` — aktueller maschinell lesbarer Updatezustand,
+- `POST /api/update/check` — Release-Prüfung ohne Download,
+- `POST /api/update/apply` mit JSON `{ "confirmDowntime": true }` — kontinuierlich
+  gesperrte manuelle Kette Release-Prüfung → Download/Integritätsprüfung → Pflichtbackup
+  → Anwendung,
+- `GET /api/update/history?limit=1..200` — neuester Update-Verlauf zuerst.
+
+Fehlende, unbekannte, gesperrte oder gelöschte Tokens erzeugen `401`; fehlende Scopes
+und IP-Verletzungen erzeugen `403`. Update-Fachfehler und Lockablehnungen bleiben im
+maschinell lesbaren Ergebnis der Schritt-2-Orchestrierung sichtbar. Die Endpunkte
+implementieren keine eigene Update-Logik.
+
+### MCP-Updatezugang
+
+Die Anwendung stellt einen MCP-Server über Streamable HTTP unter `/mcp` bereit. Der
+Transport verwendet exakt dasselbe Bearer-Token, denselben `update:control`-Scope,
+dieselben IP-Regeln, Sperr-/Rotationssemantik und Auditinfrastruktur wie die HTTP-API;
+es existiert keine zweite Tokenwelt. Registriert werden genau diese Werkzeuge:
+
+- `update.status`,
+- `update.check`,
+- `update.apply` mit erforderlichem Argument `confirmDowntime: true`,
+- `update.history` mit optionalem Argument `limit`.
+
+Datenanalyse- und Operations-Werkzeuge existieren in diesem Schritt nicht. Für die
+Registrierung beim aufrufenden Agenten wird die abstrakte HTTPS-/HTTP-Adresse der
+Anwendung mit Pfad `/mcp` sowie das einmalig provisionierte Bearer-Token in der
+jeweiligen Agentenkonfiguration hinterlegt; das konkrete Konfigurationsformat ist
+agentenspezifisch und nicht Teil dieses Repositories.
+
+## Persistenz, Backup und Update-Orchestrierung (Schritt 2)
+
+### Betreiberkonfiguration
+
+Die Betriebsdaten bleiben installationslokal konfigurierbar; keine maschinenlokalen Pfade
+sind im Code oder in diesem Repository fest einprogrammiert.
+
+| Einstellung | Wirkung | Standard |
+|---|---|---|
+| `Fondslupe:DataDirectory` | SQLite-Datenbank sowie Standardbasis für Backup-/Update-Arbeitsbereich | `data` unterhalb des Anwendungsverzeichnisses |
+| `Fondslupe:BackupDirectory` | Ziel der integritätsgesicherten Datenbank-Backups | `<DataDirectory>/backups` |
+| `Fondslupe:Update:WorkspaceDirectory` | Arbeitsbereich für Downloads, Status-, Lock- und Installationsdateien des Updaters | `<DataDirectory>/update` |
+| `Fondslupe:Update:SelfUpdateEnabled` | aktiviert den automatischen Update-Impuls | `false` |
+| `Fondslupe:Update:ScheduledTimeUtc` | täglicher Impuls in UTC, Format `HH:mm`; leer bedeutet Intervallbetrieb | `02:30` |
+| `Fondslupe:Update:CheckIntervalMinutes` | Intervall für den Intervallbetrieb (1–1440) | `360` |
+| `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
+| `Fondslupe:Update:HealthUrl` | absolute URL, die das Self-Update nach dem Neustart prüft; bei IIS auf die reale Site-/Loopback-Bindung einstellen | `http://127.0.0.1:<Fondslupe:Port oder 5080>/health` |
+| `Fondslupe:Update:HealthProbeAttempts` | Anzahl der Gesundheitsprüfungen nach dem Neustart (1–30; zwei Sekunden Wartezeit plus bis zu fünf Sekunden Zeitüberschreitung je Versuch) | `30` |
+| `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter; bewusst oberhalb des begrenzten Health-/Backend-Wartefensters mit Reserve für den rollbacksicheren Austausch | `600` |
+
+Die Release-Quelle ist bewusst nicht frei umschaltbar: Sie ist auf die GitHub-Releases des
+kanonischen Fondslupe-Repositorys festgelegt; abweichende Owner-/Repository-Werte werden
+beim Start als Konfigurationsfehler abgelehnt. Die `msTools.Updater`-Abhängigkeit liegt
+als fixierte Version `0.11.0-rc.8` in der versionierten repo-lokalen Paketquelle
+`external/msTools.Updater/`; `NuGet.config` enthält keine Zugangsdaten.
+
+Sobald `Fondslupe:Update:SelfUpdateEnabled` aktiviert ist, müssen `Fondslupe:DataDirectory`,
+`Fondslupe:BackupDirectory` und `Fondslupe:Update:WorkspaceDirectory` außerhalb des
+Anwendungsverzeichnisses liegen. Diese Schutzbedingung wird startseitig erzwungen, weil das
+rollbackfähige Move-aside-Verfahren das vollständige Anwendungsverzeichnis beiseitebewegt:
+Andernfalls würden Datenbank, Backup oder das laufende Update-Arbeitsverzeichnis zusammen mit
+der alten Anwendung verschoben. Zusätzlich muss der Update-Arbeitsbereich auf demselben
+Volume beziehungsweise Dateisystem wie das Elternverzeichnis der Anwendung liegen; nur dann
+ist der Move-aside-Austausch ein atomarer Verzeichniswechsel statt einer kopierenden
+Teilübertragung. Das Installationsskript prüft diese Bedingung vor dem Anwendungsstopp und
+bricht bei Verletzung fail-closed ab. Die Installationsprofile unten verwenden deshalb
+getrennte Betreiber-Verzeichnisse auf derselben Systemvolume beziehungsweise demselben
+Dateisystem. Bei deaktiviertem Selbst-Update bleibt die kompakte Entwicklungsablage unterhalb
+des Anwendungsverzeichnisses zulässig.
+
+### Backup-/Restore-Kette
+
+Vor jeder Anwendung eines Updates erzeugt die Orchestrierung ein Online-SQLite-Backup mit
+Begleitmanifest (Schema-Version, Zeitpunkt, SHA-256, Größe, angewendete Migrationen).
+Schlägt dieses Backup fehl, wird das Update nicht gestartet; der Fehler erhält den
+stabilen Anwendungscode `UPDATE_BACKUP_FAILED` und einen Verlaufseintrag. Ein Restore
+ist absichtlich nur in eine ausdrücklich benannte isolierte Wiederherstellungsdatenbank
+möglich — niemals durch Überschreiben der laufenden Quelldatenbank oder des Backups.
+Das Manifest wird vor diesem manuellen Restore gegen den tatsächlichen Backup-Hash geprüft.
+Eine einzige kontrollierte Ausnahme ist der unten beschriebene Selbst-Update-Rollback:
+Erst nach gestoppter Anwendung kopiert das Installationsskript das unmittelbar vor dem
+Update erzeugte Backup in die operative Datenbank zurück.
+
+### Update-Orchestrierung und Sperrverhalten
+
+Die Anwendung kapselt `msTools.Updater` hinter einer eigenen kopflosen Orchestrierungsgrenze.
+Release-Prüfung, Download/Integritätsprüfung und Anwendung sind getrennte, maschinell
+lesbare Operationen. Manuelle und automatische Auslöser laufen über dieselbe serialisierte
+prozessinterne Sperre; der automatische Gesamtlauf hält sie durchgehend von der Release-Prüfung
+bis zur Anwendung, auch über den Schrittgrenzen. Zusätzlich hält dieselbe Grenze mit
+`fondslupe-update-operation.lock` eine betriebssystemgestützte Dateisperre im Update-Arbeitsbereich.
+Dadurch können auch zwei getrennte Fondslupe-Prozesse nicht gleichzeitig in eine
+Check-/Download-/Apply-Kette eintreten. Die reine Existenz dieser Datei ist nach einem
+Prozessabbruch kein hängender Lock: Der eigentliche Mutex ist die OS-Dateisperre und endet
+mit dem besitzenden Prozess; der JSON-Inhalt dient nur der Diagnose.
+
+Vor jedem Einstieg prüft die Orchestrierung außerdem den plattenbasierten msTools-Installationszustand.
+Solange ein frischer oder noch nicht kontrolliert aufgelöster msTools-Lock existiert — insbesondere
+während des detachierten Dateiaustauschs, des Neustarts, der Health-/Versionsprobe und eines
+möglichen Rollbacks — lehnen `Check`, `Download`, `Apply` und der automatische Gesamtlauf mit
+`UPDATE_LOCK_ACTIVE` ab, auch in einem bereits neu gestarteten Anwendungsprozess; die Ablehnung
+erfolgt vor der Bibliotheksgrenze, die Bibliothek wird in diesem Zustand gar nicht erst betreten.
+Frische Locks werden nicht implizit entfernt. Ein nachweislich veralteter msTools-Lock kann nur über
+dieselbe Orchestrierungsgrenze kontrolliert und auditiert zurückgesetzt werden; dieser Reset ist bewusst
+vom normalen Updatebetrieb getrennt und bricht keine aktive Installation.
+
+Diese Zusage gilt ausdrücklich auch für den lesenden Statuspfad: Die fixierte msTools-Bibliothek
+0.11.0-rc.8 löscht in ihrer internen Statusreconciliation jeden als veraltet erkannten Lock bei
+jedem Orchestrierungseinstieg — ausdrücklich auch bei einer reinen Statusabfrage — eigenständig
+und ohne Audit. Die Orchestrierungsgrenze betritt die Bibliothek deshalb niemals, solange ein
+Installationslock oder eine noch nicht importierte Installationsergebnis-Evidenz existiert.
+Ein blockierter Status wird stattdessen aus der nebeneffektfreien Bibliothekszustandsablage und
+der eigenen Lock-Evidenz der Paketablage beantwortet: `IsLocked` ist wahr, der Lock-Zeitpunkt ist
+der physische Lock-Erstellungszeitpunkt, und der maschinell lesbare Code unterscheidet den
+frischen Sperrzustand (`UPDATE_LOCK_ACTIVE`) vom veralteten, kontrolliert aufzulösenden Zustand
+(`UPDATE_LOCK_STALE`). Der physische Lock bleibt dabei in jedem Fall unangetastet, bis der
+auditierte Resetpfad ihn entfernt; erst danach kann eine Updateoperation die Bibliothek wieder betreten.
+
+Der automatische Impuls führt nach denselben Regeln die Kette Release-Prüfung →
+Download/Hash-/Größen-/ZIP-Prüfung → Backup → Anwendung aus. Solange die Reconciliation eines
+vorherigen detachierten Laufs aussteht oder ein Installationslock aktiv ist, löst der gehostete
+Zeitplaner keinen neuen Orchestrierungslauf aus und erzeugt insbesondere keine wiederholte
+Fehler-/Ablehnungsflut. Jeder tatsächlich gestartete Lauf wird mit Auslöseart `Automatic` im
+SQLite-Verlauf (`update_history`) auditiert; die wirksame nicht-geheime Konfiguration liegt in
+`update_settings`. Ein fehlgeschlagener Lauf wird nicht sofort wiederholt, sondern frühestens
+zum nächsten planmäßigen Impuls. In diesem Schritt wird absichtlich keine ungeschützte öffentliche
+HTTP-Update-Steuerung geöffnet; geschützte HTTP-/MCP-/UI-Zugänge verwenden später dieselbe Grenze.
+
+### Rollbackfähiger Selbst-Update-Installationspfad
+
+`msTools.Updater` bleibt für Release-Prüfung, Download-/Integritätsprüfung, Paketablage,
+Status-/Lock-Reconciliation und den detachierten Skriptstart zuständig. Die Bibliothek
+0.11.0-rc.8 erzeugt jedoch selbst nur ein In-place-Kopierskript ohne vollständige
+Anwendungsdatei-Rückkehr. Fondslupe ersetzt daher ausschließlich die öffentliche
+`IAutoUpdateScriptGenerator`-Naht durch eine eigene rollbackfähige Skripterzeugung
+(`RollbackAwareUpdateScriptGenerator`); es wird keine Bibliothek kopiert oder gepatcht.
+
+Das erzeugte plattformpassende Installationsskript arbeitet nach dem kontrollierten
+Anwendungsstopp so:
+
+1. Paketextraktion und Prüfung von `release-metadata.json`, exakt erwarteter Version und
+   erwartetem Hauptprogramm; zusätzlich muss das zuvor von der Orchestrierung erzeugte
+   integritätsgesicherte SQLite-Backup samt Arbeitsdeskriptor vorhanden sein. Der SHA-256-Hash
+   der Backup-Datei wird vor jedem Anwendungsstopp oder Dateiaustausch gegen den
+   Orchestrierungsdeskriptor geprüft. Fehler vor dem Dateiaustausch starten die bestehende
+   Anwendung wieder beziehungsweise lassen sie unverändert.
+2. Windows-Dienstbetrieb: `Stop-Service`/`Start-Service` des aufgelösten Dienstes.
+   IIS/ANCM: `app_offline.htm` und Warten auf das Backend; ein privilegierter
+   Anwendungspool-Eingriff ist für den Self-Update-Pfad nicht erforderlich. Linux:
+   `systemctl stop/start` der aufgelösten Unit.
+3. Vor dem Anwendungsstopp prüft das Skript die Same-Volume-/Same-Filesystem-Bedingung für
+   den Update-Arbeitsbereich. Das vollständige bisherige Anwendungsverzeichnis wird nicht
+   überschrieben, sondern als vollständige Move-aside-Sicherung
+   `application-backup-<zeitstempel>-<eindeutige-id>` im Update-Arbeitsbereich
+   beiseitebewegt; ein bereits bestehendes Sicherungsziel wird nicht implizit als
+   Elternverzeichnis benutzt, sondern fail-closed abgelehnt. Erst danach wird das extrahierte
+   neue Paket an den Anwendungsort bewegt. Operatorseitige `web.config` und
+   `appsettings.Production.json` werden aus der alten Installation übernommen.
+4. Nach dem Neustart muss `Fondslupe:Update:HealthUrl` mit `status: ok` und exakt der
+   erwarteten Paketversion antworten. Eine falsch konfigurierte Health-URL ist bewusst
+   fail-safe: Der Lauf gilt als fehlgeschlagen und kehrt zurück.
+5. Bei Fehlschlag nach Beginn des Dateiaustauschs stoppt dasselbe Skript die neue Instanz
+   erneut, entfernt den neuen Dateibestand, bewegt die vollständige alte Installation an
+   den Anwendungsort zurück, restauriert das vorherige SQLite-Backup über die operative
+   Datenbankdatei (inklusive Entfernung verbliebener SQLite-WAL/SHM-Seitendateien),
+   startet die alte Version wieder und schreibt den von msTools reconcilierten
+   `update.failed`-Marker. In beiden Endfällen schreibt das Skript außerdem atomar den
+   maschinell lesbaren Ergebnis-Marker `update-installation-result.json` mit Schemaversion,
+   Installationsversuch-ID, Outcome, Zeitstempeln, Rollback-Flags und den geprüften
+   SQLite-Backup-Metadaten. Lock und persistierter Paketdeskriptor werden erst nach diesem
+   Marker kontrolliert entfernt. Kann das Skript den Marker nicht schreiben, ist das ein
+   bewusster fail-closed-Zustand: Lock und Deskriptor bleiben erhalten und die Anwendung
+   blockiert weitere Updateoperationen bis zur Betreiberdiagnose statt einen unbekannten
+   Ergebniszustand als frei zu behandeln. Bei Erfolg bleibt die vollständige
+   Anwendungsdatei-Sicherung im Update-Arbeitsbereich zur Betreiberprüfung erhalten.
+
+Ehrliche Grenzen: Ein harter Betriebssystem-/Stromabbruch oder ein erzwungener Kill genau
+während des wenige Sekunden dauernden Dateiaustauschs kann das Installationsskript selbst
+nicht fortsetzen; dann verbleiben Arbeitsbereich, Move-aside-Sicherung und Lock als
+Diagnose- und Wiederherstellungsgrundlage, und der veraltete Lock folgt weiterhin dem
+kontrollierten Stale-Lock-Reset. Eine automatische Wiederherstellung nach solch einem
+harten Abbruch wird nicht behauptet. Ebenso setzt Linux/Windows-Dienstbetrieb ausreichende
+Rechte zum Stoppen/Starten des jeweiligen Dienstes voraus; ohne diese Rechte scheitert der
+Lauf vor oder kontrolliert während des Austauschs. Die Rückkehr deckt Anwendungsdateien
+und die SQLite-Betriebsdatenbank ab, nicht eigenständig angelegte betreiberfremde Dateien
+außerhalb dieser Bereiche.
+
+### Rollback-sichere Update-Auditierung
+
+Die Skripte erzeugen das eigentliche Installationsergebnis außerhalb des alten
+Anwendungsprozesses. Daher verlässt sich Fondslupe nicht auf einen verlustanfälligen
+Auditpfad im gerade gestoppten Prozess: Der `Apply`-Verlauf wird beim detachierten Start
+bewusst nicht als vorläufiger Eintrag geschrieben, der bei einem späteren Datenbank-Rollback
+wieder verschwinden könnte. Stattdessen schreibt das Installationsskript seinen Endzustand
+in `update-installation-result.json`. Die deterministischen Audit-IDs enthalten die beim
+Apply erzeugte Installationsversuch-ID und decken Datenbank-Backup, finales Apply-Ergebnis
+und gegebenenfalls Rollback ab.
+
+Beim nächsten Anwendungsstart — und zusätzlich vor jedem neuen Updateeinstieg — importiert
+`UpdateInstallationReconciler` einen vorhandenen, wohlgeformten Ergebnis-Marker idempotent
+in `update_history`. Existiert in einer wiederhergestellten Alt-Datenbank noch keine
+entsprechende Backup-/Apply-/Rollback-Audit-ID, wird genau dieser fehlende Eintrag ergänzt;
+bereits vorhandene Ereignisse werden nicht dupliziert. Erfolgreich verarbeitete Marker werden
+als `update-installation-result.<versuch-id>.reconciled.json` im Update-Arbeitsbereich
+aufbewahrt. Ein noch nicht verarbeiteter oder nicht lesbarer Ergebnis-Marker sowie
+ein aktiver msTools-/prozessübergreifender Operationszustand gelten als konservativer
+Blockiergrund für neue Updateoperationen, bis die Reconciliation erfolgreich ist beziehungsweise
+der Betreiber den Zustand kontrolliert bereinigt. Dadurch bleibt auch nach einem
+Datenbank-Rollback eine dauerhafte, nicht-duplizierte Auditspur von Backup, Ergebnis und
+Rollback erhalten.
+
+Die reale Pre-Release-zu-Stable-Aktualisierung auf der Testinstanz ist ausdrücklich ein
+externer Restnachweis späterer Schritte und wird hier nicht künstlich vorweggenommen.
+
 ### npm-Sicherheitsbefund des Release-Toolings (Stand 2026-12-30)
 
 Die Release-Automation ist vollständig eine Entwicklungs-/CI-Abhängigkeit; `npm audit --omit=dev`
@@ -128,8 +406,8 @@ jedem Dependency-Update erneut zu prüfen.
 
 | Betriebsform | Artefaktform | Start/Neustart | Daten-/Logschreibpfade abstrakt | Update-/Rückkehrweg | Watchdog-Mechanismus | Reverse-Proxy/Loopback-Härtung | Smoke-Tests |
 |---|---|---|---|---|---|---|---|
-| Windows/IIS | Self-contained `win-x64`-ZIP mit Paketmetadaten, Installations-/Update-Skript (`install/Install-Fondslupe.ps1`), betrieben über das ASP.NET Core Module (ANCM, in-process) hinter einer IIS-Site | Kontrollierter Stop/Start des zugeordneten Anwendungspools über die Host-Abstraktion des Skripts (kein pauschaler w3wp-Eingriff); das Skript stoppt vor dem Pakettausch und startet danach | Betreiberseitig konfigurierte, vom Installationsverzeichnis getrennte beschreibbare Bereiche für Datenbank, Backups, Update-Arbeitsverzeichnisse und Logs; wirksam über `Fondslupe:DataDirectory` (wird vom Skript in `appsettings.Production.json` persistiert) | Update stoppt kontrolliert, sichert Datenbank/Konfiguration, ersetzt das Paket, migriert implizit beim Start, prüft `/health`; bei Fehlschlag dokumentierte automatische Rückkehr auf das zuletzt funktionierende Paket mit dem zuvor geprüften Backup | Geplanter Windows-Task (Aufgabenplanung) außerhalb des Anwendungsprozesses, unprivilegiert; prüft periodisch `GET <loopback-oder-https-url>/health` und meldet das Ergebnis an den betreiberseitigen Kontroll-Webhook; Vorlage und Einrichtung: Abschnitt „Watchdog" | Standardmäßig Loopback bzw. nur ausdrücklich dokumentierte private Bindung; IIS/Reverse-Proxy terminiert TLS und leitet an die interne Bindung weiter; keine ungewollte Wildcard-Exposition (die Anwendung bindet ohne ausdrückliche Konfiguration nie an `0.0.0.0`/`::`) | `/health` (Status+Version), Paketversion aus `release-metadata.json`, Datenbankmigration (Migrationstabelle), Probe-Frische ab Schritt 10, Scope-Negativprobe ab Schritt 3, Restart-Nachweis (Stop/Start-Zyklus mit erneuter Health-Prüfung) |
-| Linux-Dienstbetrieb | Self-contained `linux-x64`-ZIP mit Paketmetadaten, Installations-/Update-Skript (`install/install-fondslupe.sh`), systemd-Service-Vorlage `docs/installation/fondslupe.service` | Kontrollierter `systemctl stop/start fondslupe` über die Dienstabstraktion des Skripts | Betreiberseitig konfigurierte, service-account-besitzende Bereiche für Datenbank, Backups, Update-Arbeitsverzeichnisse und Logs außerhalb des Paketverzeichnisses; wirksam über `Fondslupe:DataDirectory` | Update stoppt den Dienst kontrolliert, sichert, ersetzt das Paket, migriert beim Start, prüft `/health`; bei Fehlschlag dokumentierte automatische Rückkehr auf das zuletzt funktionierende Paket mit Backup | systemd-Timer außerhalb des Anwendungsprozesses, unprivilegierter Lauf; prüft periodisch `/health` über Loopback/HTTPS und meldet an den Kontroll-Webhook; Vorlage `docs/installation/fondslupe-watchdog.{service,timer}` | Standardmäßig Loopback; optionaler TLS-terminierender Reverse Proxy (nginx/Apache) mit Forwarded-Headers und vertrauenswürdiger Proxy-Konfiguration; keine ungewollte Wildcard-Exposition | dieselben Smoke-Tests wie Windows/IIS |
+| Windows/IIS | Self-contained `win-x64`-ZIP mit Paketmetadaten, Installations-/Update-Skript (`install/Install-Fondslupe.ps1`), betrieben über das ASP.NET Core Module (ANCM, in-process) hinter einer IIS-Site | Kontrollierter Stop/Start des zugeordneten Anwendungspools über die Host-Abstraktion des Skripts (kein pauschaler w3wp-Eingriff); das Skript stoppt vor dem Pakettausch und startet danach | Betreiberseitig konfigurierte, vom Installationsverzeichnis getrennte beschreibbare Bereiche für Datenbank, Backups, Update-Arbeitsverzeichnisse und Logs; wirksam über `Fondslupe:DataDirectory` (wird vom Skript in `appsettings.Production.json` persistiert) | Update nimmt die IIS-Instanz über `app_offline.htm` außer Betrieb, sichert Datenbank und vollständiges Anwendungsverzeichnis, tauscht das Paket per Move-aside statt In-place-Überschreiben, migriert implizit beim Start, prüft `/health` mit exakter Zielversion; bei Fehlschlag automatische Rückkehr auf das zuletzt funktionierende Paket und das zuvor geprüfte SQLite-Backup | Geplanter Windows-Task (Aufgabenplanung) außerhalb des Anwendungsprozesses, unprivilegiert; prüft periodisch `GET <loopback-oder-https-url>/health` und meldet das Ergebnis an den betreiberseitigen Kontroll-Webhook; Vorlage und Einrichtung: Abschnitt „Watchdog" | Standardmäßig Loopback bzw. nur ausdrücklich dokumentierte private Bindung; IIS/Reverse-Proxy terminiert TLS und leitet an die interne Bindung weiter; keine ungewollte Wildcard-Exposition (die Anwendung bindet ohne ausdrückliche Konfiguration nie an `0.0.0.0`/`::`) | `/health` (Status+Version), Paketversion aus `release-metadata.json`, Datenbankmigration (Migrationstabelle), Probe-Frische ab Schritt 10, Scope-Negativprobe ab Schritt 3, Restart-Nachweis (Stop/Start-Zyklus mit erneuter Health-Prüfung) |
+| Linux-Dienstbetrieb | Self-contained `linux-x64`-ZIP mit Paketmetadaten, Installations-/Update-Skript (`install/install-fondslupe.sh`), systemd-Service-Vorlage `docs/installation/fondslupe.service` | Kontrollierter `systemctl stop/start fondslupe` über die Dienstabstraktion des Skripts | Betreiberseitig konfigurierte, service-account-besitzende Bereiche für Datenbank, Backups, Update-Arbeitsverzeichnisse und Logs außerhalb des Paketverzeichnisses; wirksam über `Fondslupe:DataDirectory` | Update stoppt den Dienst kontrolliert, sichert Datenbank und vollständiges Anwendungsverzeichnis, tauscht das Paket per Move-aside, migriert beim Start, prüft `/health` mit exakter Zielversion; bei Fehlschlag automatische Rückkehr auf das zuletzt funktionierende Paket und das zuvor geprüfte SQLite-Backup | systemd-Timer außerhalb des Anwendungsprozesses, unprivilegierter Lauf; prüft periodisch `/health` über Loopback/HTTPS und meldet an den Kontroll-Webhook; Vorlage `docs/installation/fondslupe-watchdog.{service,timer}` | Standardmäßig Loopback; optionaler TLS-terminierender Reverse Proxy (nginx/Apache) mit Forwarded-Headers und vertrauenswürdiger Proxy-Konfiguration; keine ungewollte Wildcard-Exposition | dieselben Smoke-Tests wie Windows/IIS |
 
 ## Verifikationsprofile
 
@@ -147,7 +425,13 @@ Betriebs-Smoke-Nachweise, ohne die Kalenderzeit zu wiederholen.
 ## Erstinstallation — Windows/IIS (Profil W)
 
 Voraussetzungen: IIS mit installiertem ASP.NET Core Module (ANCM), eine leere Site mit
-zugeordnetem Anwendungspool; keine .NET-Laufzeitinstallation erforderlich (self-contained).
+zugeordnetem dediziertem Anwendungspool; keine .NET-Laufzeitinstallation erforderlich
+(self-contained). Für den späteren rollbackfähigen Selbst-Update-Lauf wird Windows PowerShell
+mit `Expand-Archive`/`Invoke-RestMethod` vorausgesetzt. Der Update-Arbeitsbereich muss
+außerhalb des Anwendungsverzeichnisses, aber auf derselben Volume wie dessen
+Elternverzeichnis liegen. Die Update-Identität benötigt Verschiebe-/Schreibrechte im
+Anwendungs- und Update-Arbeitsverzeichnis; im In-Process-Modell kann der zum dedizierten
+Pool gehörende `w3wp` kontrolliert beendet werden.
 
 1. Paket bereitstellen: entweder das versionierte CI-Artifact des Draft-PR herunterladen
    (Entwicklungsverifikation) oder das Release-Asset eines GitHub-Releases verwenden.
@@ -175,6 +459,13 @@ durch die Site-Bindung (Loopback bzw. reverse-proxy-intern) — niemals eine öf
 Wildcard-Bindung ohne TLS-terminierenden Proxy.
 
 ## Erstinstallation — Linux/systemd (Profil L)
+
+Voraussetzungen für den späteren rollbackfähigen Selbst-Update-Lauf: `bash`, `unzip`,
+`curl`, `python3`, `stat` aus den Coreutils und systemd/`systemctl`. Der
+Update-Arbeitsbereich muss außerhalb des Anwendungsverzeichnisses, aber auf demselben
+Dateisystem wie dessen Elternverzeichnis liegen. Die Update-Identität benötigt ausreichende
+Rechte für `systemctl stop/start` der Unit sowie Verschiebe-/Schreibrechte im Anwendungs-
+und Update-Arbeitsverzeichnis.
 
 1. Paket bereitstellen (CI-Artifact oder Release-Asset, `linux-x64`).
 2. Service-Konto und Verzeichnisse einmalig anlegen (erhöhte Rechte, einmalig):

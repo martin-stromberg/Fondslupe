@@ -24,13 +24,7 @@ public sealed class DatabaseInitializer
     /// <summary>Gets the effective data directory (configuration or default below the content root).</summary>
     public string GetDataDirectory()
     {
-        var configured = _configuration["Fondslupe:DataDirectory"];
-        if (!string.IsNullOrWhiteSpace(configured))
-        {
-            return Path.GetFullPath(configured);
-        }
-
-        return Path.GetFullPath(Path.Combine(_environment.ContentRootPath, "data"));
+        return FondslupePaths.ResolveDataDirectory(_configuration, _environment.ContentRootPath);
     }
 
     /// <summary>Gets the full path of the SQLite database file.</summary>
@@ -47,7 +41,7 @@ public sealed class DatabaseInitializer
         try
         {
             Directory.CreateDirectory(directory);
-            var probe = Path.Combine(directory, ".write-probe");
+            var probe = Path.Combine(directory, ".write-probe-" + Guid.NewGuid().ToString("N"));
             File.WriteAllText(probe, "probe");
             File.Delete(probe);
         }
@@ -67,7 +61,7 @@ public sealed class DatabaseInitializer
     /// <summary>Opens a new connection to the operational database.</summary>
     public SqliteConnection OpenConnection()
     {
-        return new SqliteConnection($"Data Source={GetDatabasePath()}");
+        return new SqliteConnection($"Data Source={GetDatabasePath()};Pooling=False");
     }
 
     private void ApplyMigrations(SqliteConnection connection)
@@ -91,6 +85,74 @@ public sealed class DatabaseInitializer
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                """),
+            (2, "0002-update-orchestration", """
+                CREATE TABLE IF NOT EXISTS update_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS update_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_utc TEXT NOT NULL,
+                    trigger_kind TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    library_result_code TEXT NOT NULL,
+                    application_error_code TEXT NULL,
+                    message TEXT NOT NULL,
+                    available_version TEXT NULL,
+                    details_json TEXT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_update_history_occurred ON update_history (occurred_utc);
+                CREATE INDEX IF NOT EXISTS ix_update_history_trigger_operation ON update_history (trigger_kind, operation, occurred_utc);
+                """),
+            (3, "0003-client-security", """
+                CREATE TABLE IF NOT EXISTS clients (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL,
+                    created_utc TEXT NOT NULL,
+                    rotated_utc TEXT NULL,
+                    revoked_utc TEXT NULL,
+                    deleted_utc TEXT NULL,
+                    last_used_utc TEXT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS client_scopes (
+                    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                    scope TEXT NOT NULL,
+                    granted_utc TEXT NOT NULL,
+                    PRIMARY KEY (client_id, scope)
+                );
+
+                CREATE TABLE IF NOT EXISTS client_ip_rules (
+                    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                    rule TEXT NOT NULL,
+                    created_utc TEXT NOT NULL,
+                    PRIMARY KEY (client_id, rule)
+                );
+
+                CREATE TABLE IF NOT EXISTS client_audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_utc TEXT NOT NULL,
+                    surface TEXT NOT NULL,
+                    endpoint TEXT NOT NULL,
+                    client_id INTEGER NULL,
+                    client_name TEXT NULL,
+                    required_scope TEXT NULL,
+                    outcome TEXT NOT NULL,
+                    reason TEXT NULL,
+                    remote_ip TEXT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_client_audit_events_occurred ON client_audit_events (occurred_utc);
+                CREATE INDEX IF NOT EXISTS ix_client_audit_events_client ON client_audit_events (client_id, occurred_utc);
+                CREATE INDEX IF NOT EXISTS ix_clients_status ON clients (status);
                 """),
         };
 

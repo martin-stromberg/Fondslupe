@@ -1,8 +1,11 @@
 using System.Net;
 using System.Text.Json;
+using Fondslupe.Web.Updating;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using msTools.Updater;
 
 namespace Fondslupe.Tests.Host;
 
@@ -59,4 +62,14 @@ public sealed class HealthEndpointTests : IClassFixture<WebApplicationFactory<Pr
         Assert.DoesNotContain(":\\", body);
         Assert.DoesNotContain("localhost:", body);
     }
+    [Fact]
+    public void UpdateInfrastructure_UsesRollbackAwareScriptGeneratorAtMsToolsSeam()
+    {
+        using var client = _factory.CreateClient();
+
+        var generator = _factory.Services.GetRequiredService<IAutoUpdateScriptGenerator>();
+
+        Assert.IsType<RollbackAwareUpdateScriptGenerator>(generator);
+    }
+
 }

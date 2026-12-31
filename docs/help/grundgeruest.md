@@ -36,6 +36,19 @@ außerprozessualen Watchdog.
 | `Fondslupe:DataDirectory` (Env `FONDSLUPE__DataDirectory`) | Verzeichnis der SQLite-Datenbank | `data` unterhalb des Anwendungsverzeichnisses |
 | `Fondslupe:Port` | TCP-Port der Kestrel-Bindung (außerhalb von IIS) | `5080` |
 | `Fondslupe:BindAddresses` | Ausdrückliche Bindeadressen, `;`-getrennt | leer = Loopback-only |
+| `Fondslupe:BackupDirectory` | Verzeichnis integritätsgesicherter SQLite-Backups | `<DataDirectory>/backups` |
+| `Fondslupe:Update:WorkspaceDirectory` | Download-/Status-/Lock-Arbeitsbereich der Update-Orchestrierung | `<DataDirectory>/update` |
+| `Fondslupe:Update:SelfUpdateEnabled` | Automatischer Update-Impuls aktiv (`true`/`false`) | `false` |
+| `Fondslupe:Update:ScheduledTimeUtc` | Täglicher Impuls in UTC (`HH:mm`); leer = Intervallbetrieb | `02:30` |
+| `Fondslupe:Update:CheckIntervalMinutes` | Intervall im Intervallbetrieb | `360` |
+| `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
+| `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter | `600` |
+
+Die Update-Steuerung ist in diesem Stand bewusst nicht als ungeschützter HTTP-Endpunkt
+geöffnet. Der automatische Impuls nutzt intern dieselbe Orchestrierung wie spätere
+geschützte HTTP-, MCP- und UI-Zugänge; Backup, Sperrverhalten und Fehlerverlauf sind
+dadurch einheitlich. Details stehen in
+[../installation/installation.md](../installation/installation.md).
 
 **Loopback-Standard:** Ohne `BindAddresses` lauscht die Anwendung ausschließlich auf
 `127.0.0.1` und `::1`. Wird eine Nicht-Loopback-Adresse konfiguriert, erscheint beim Start

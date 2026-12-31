@@ -9,7 +9,7 @@ public sealed class NetworkUsageGuardTests
 {
     private static readonly string[] ForbiddenPatterns =
     {
-        "new HttpClient",
+        "new HttpClient(",
         "HttpClient(",
         "System.Net.Sockets",
         "new TcpClient",

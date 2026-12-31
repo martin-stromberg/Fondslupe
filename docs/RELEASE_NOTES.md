@@ -4,6 +4,89 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 3: Einheitliche Client-Sicherheit, CLI-Provisionierung und Updatezugang
+
+### Neu
+
+- **Persistente maschinelle Clients:** SQLite-Migration für Clients, explizite Scopes,
+  optionale exakte IP-/CIDR-Regeln, Lebenszyklus (`active`/`revoked`/`deleted`),
+  Rotations- und Nutzungszeitpunkte sowie append-only Client-Auditdaten.
+- **Einmalige opake Tokens:** 256 Bit kryptografische Entropie, einmalige Klartextanzeige
+  ausschließlich bei `create`/`rotate`, SHA-256-Hashspeicherung und konstantzeitiger Vergleich.
+  Rotation, Sperrung und Löschung wirken bei der unmittelbar folgenden Anfrage.
+- **Lokale kopflose Client-Verwaltung:** Die Serveranwendung enthält die Unterbefehle
+  `clients create/list/set-scopes/set-ip-rules/revoke/rotate/delete`. Sie nutzt nur lokalen
+  Prozess-/Dateizugriff, öffnet keinen Netzwerklistener und erzeugt keine entfernte
+  Verwaltungs-API.
+- **Serverseitige Scope-Matrix ohne implizite Rechte:** `data:read`, `analysis:read`,
+  `update:control`, `operations:read`, `operations:control` und `admin` sind getrennte
+  Rechte; neue Endpunktgruppen bleiben für bestehende Clients gesperrt.
+- **Geschützte Update-HTTP-API:** `GET /api/update/status`, `POST /api/update/check`,
+  `POST /api/update/apply` und `GET /api/update/history` erfordern `update:control` und
+  delegieren ohne eigene Update-Logik an die Schritt-2-Orchestrierung. Die manuelle
+  Auslösung führt die kontinuierlich gesperrte Kette Prüfung → Download/Integritätsprüfung
+  → Pflichtbackup → Anwendung aus.
+- **MCP-Updatezugang:** Streamable-HTTP-Endpunkt `/mcp` mit exakt den Werkzeugen
+  `update.status`, `update.check`, `update.apply` und `update.history`, ohne zweite
+  Tokenwelt und ohne Datenanalyse-/Operations-Werkzeuge in diesem Schritt.
+- **Vollständige Client-Auditierung:** schreibende CLI-Verwaltung sowie erlaubte und abgelehnte HTTP-/MCP-Zugriffe
+  enthalten Oberfläche, logischen Endpunkt (bei MCP einschließlich Toolname), Client-Zuordnung,
+  Zeitpunkt, Ergebnis und Grund — niemals Token-Klartext.
+- **Paket-Smoke für die CLI:** Die Windows-/Linux-Paket-Smoke-Tests erzeugen und listen
+  einen Client aus dem ausgelieferten Paket und prüfen, dass Listen keine Tokenmaterialien
+  offenbaren.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Installation der ersten agentenfähigen Pre-Release-Version auf der bereitgestellten
+  Testinstanz, reale MCP-Registrierung beim Agenten sowie echte `update.status`/`update.check`-Antworten.
+- Echter Milestone-Update-Nachweis über MCP von einer bekannten installierten Vorversion
+  auf ein späteres echtes Pre-Release inklusive Backup-, Health- und Versionsnachweis.
+
+## Unveröffentlicht — Schritt 2: Persistenz, Backup und Update-Orchestrierung
+
+### Neu
+
+- **Persistenter Kopfkern:** Die SQLite-Betriebsdatenhaltung erhält Migrationen für
+  updatebezogene Einstellungen und append-only Verlaufsdaten; erneute Starts behalten
+  Betriebsdaten und wenden Migrationen idempotent an.
+- **Integritätsgesicherte Backup-/Restore-Kette:** Online-SQLite-Backups mit Manifest
+  (SHA-256, Größe, Zeitpunkt, Migrationsstand); Restore ausschließlich in eine isolierte
+  Wiederherstellungsdatenbank ohne Überschreibung von Quelle oder Backup.
+- **Anwendungseigene Update-Orchestrierung:** `msTools.Updater` 0.11.0-rc.8 ist hinter
+  einer kopflosen Anwendungsgrenze gekapselt. Release-Prüfung, Download/Integritätsprüfung
+  und Anwendung sind getrennte maschinell lesbare Operationen mit stabilen
+  Anwendungsfehlercodes, serialisiertem Lock-Verhalten, kontrolliertem Reset veralteter
+  Locks und SQLite-Auditverlauf.
+- **Pflicht-Backup vor Update-Anwendung:** Schlägt das Backup fehl, startet das Update
+  nicht (`UPDATE_BACKUP_FAILED`).
+- **Rollbackfähige Selbst-Update-Installation:** Das Installationsskript sichert das
+  vollständige bisherige Anwendungsverzeichnis per Move-aside, prüft Neustart und exakte
+  Zielversion über den Health-Endpunkt und stellt bei Fehlschlag Anwendungsdateien sowie
+  das integritätsgeprüfte SQLite-Backup wieder her. Ein prozessübergreifender
+  Operationsmutex und der frische msTools-Installationslock verhindern parallele
+  Updateoperationen im noch unentschiedenen Installationsfenster; der atomar geschriebene
+  Installationsergebnis-Marker wird rollback-sicher und nicht-dupliziert in den
+  SQLite-Verlauf reconciliert.
+- **Konfigurierbarer automatischer Self-Update-Impuls:** Aktivierung, UTC-Zeitplan/Intervall
+  und Release-Kanal (`prerelease`/`stable`) sind installationslokal konfigurierbar. Der
+  Impuls nutzt denselben Orchestrierungskern wie spätere manuelle Zugänge, auditiert die
+  Auslöseart und wiederholt Fehlschläge nicht in einer Schleife. Es wird bewusst keine
+  ungeschützte öffentliche Update-Steuerung geöffnet.
+- **Reproduzierbare Updater-Paketquelle:** Die fixierte `msTools.Updater`-Version wird über
+  die versionierte repo-lokale `.nupkg`-Quelle ohne Zugangsdaten aufgelöst.
+- **Plattformbewusste Neustartabstraktion:** IIS/ANCM- und systemd-Neustartmodelle sind als
+  maschinenunabhängige Pläne hinter derselben Orchestrierung prüfbar.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Der reale Update-Nachweis wird nicht in diesem Schritt erzeugt: Nach Owner-Merge entsteht
+  zunächst das installierte Pre-Release; die nicht-zirkuläre reale Aktualisierung dieses
+  Pre-Releases auf ein späteres Stable-Release bleibt externer Restnachweis der folgenden
+  Milestones beziehungsweise Schritt 19.
+- Der reale nächtliche Self-Update-Betrieb auf der produktiven Testinstallation beginnt
+  erst nach Berechtigung durch die einheitliche Client-Sicherheit und reale Installation.
+
 ## Unveröffentlicht — Schritt 1: Auslieferungs- und Betriebsgrundgerüst mit Health
 
 ### Neu
