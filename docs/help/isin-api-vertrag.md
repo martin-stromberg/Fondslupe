@@ -34,7 +34,9 @@ Token-Klartext wird nicht protokolliert.
 | `GET /api/funds/{isin}/holdings` | Liefert denselben Zustand und — nur wenn tatsächlich ein valider Snapshot existiert — dessen persistente Positionsdaten. |
 
 Die ISIN im Pfad wird case-insensitiv interpretiert und in der Antwort kanonisch großgeschrieben.
-Syntaktisch wird das Zwölf-Zeichen-Format und die Luhn-Prüfziffer geprüft.
+Syntaktisch wird das Zwölf-Zeichen-Format und die Luhn-Prüfziffer geprüft. Erfolgreiche Zustands- und
+Positionsantworten werden mit `Cache-Control: no-store` ausgeliefert, damit spätere echte Zustandsübergänge
+nicht durch zwischengespeicherte `pending`- oder Bestandsantworten verdeckt werden.
 
 ## Erfolgreiche `pending`-Antwort ohne Datenbestand
 

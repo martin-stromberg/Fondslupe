@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -30,6 +31,7 @@ public sealed class FundApiContractTests
         var holdings = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/holdings");
 
         Assert.Equal(HttpStatusCode.OK, holdings.StatusCode);
+        Assert.Equal("no-store", holdings.Headers.CacheControl?.ToString());
         var json = JsonDocument.Parse(await holdings.Content.ReadAsStringAsync()).RootElement;
         Assert.Equal(ValidIsin, json.GetProperty("isin").GetString());
         Assert.Equal("pending", json.GetProperty("state").GetString());
@@ -44,6 +46,7 @@ public sealed class FundApiContractTests
 
         var status = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+        Assert.Equal("no-store", status.Headers.CacheControl?.ToString());
         var statusJson = JsonDocument.Parse(await status.Content.ReadAsStringAsync()).RootElement;
         Assert.Equal("pending", statusJson.GetProperty("state").GetString());
         Assert.False(statusJson.GetProperty("holdingsAvailable").GetBoolean());
@@ -202,6 +205,76 @@ public sealed class FundApiContractTests
                 }
             }
             catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ProcessKillImmediatelyAfterCommittedRegistration_PreservesSinglePendingRegistration()
+    {
+        var scheduler = new CountingInitialRetrievalScheduler();
+        var sharedDataDirectory = Path.Combine(Path.GetTempPath(), "fondslupe-fund-api-crash", Guid.NewGuid().ToString("N"));
+        var probeDll = SnapshotCoreTestHelpers.GetSnapshotCrashProbePath();
+        var startInfo = new ProcessStartInfo("dotnet", $"\"{probeDll}\" \"{sharedDataDirectory}\" register {ValidIsin}")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("The registration crash probe could not be started.");
+        try
+        {
+            try
+            {
+                var registeredLine = process.StandardOutput.ReadLineAsync();
+                var completed = await Task.WhenAny(registeredLine, Task.Delay(TimeSpan.FromSeconds(10)));
+                if (!ReferenceEquals(completed, registeredLine) || await registeredLine != "REGISTERED")
+                {
+                    var error = process.HasExited ? await process.StandardError.ReadToEndAsync() : "probe did not signal the committed registration";
+                    throw new InvalidOperationException("The registration crash probe did not reach its post-commit marker: " + error);
+                }
+
+                Assert.False(process.HasExited, "The probe unexpectedly exited before the forced process crash.");
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+
+                using var host = CreateHost(scheduler, sharedDataDirectory);
+                var provisioned = host.Clients.CreateClient("reader", [ClientScopes.DataRead]);
+                using var http = host.Factory.CreateClient();
+                var restarted = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+
+                Assert.Equal(HttpStatusCode.OK, restarted.StatusCode);
+                var json = JsonDocument.Parse(await restarted.Content.ReadAsStringAsync()).RootElement;
+                Assert.Equal("pending", json.GetProperty("state").GetString());
+                Assert.Equal("registered-no-retrieval-pipeline", json.GetProperty("reasonCode").GetString());
+                Assert.Equal(1, CountRows(sharedDataDirectory, "funds"));
+                Assert.Equal(0, CountRows(sharedDataDirectory, "fund_snapshots"));
+                Assert.Equal(0, scheduler.Calls);
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(sharedDataDirectory))
+                {
+                    Directory.Delete(sharedDataDirectory, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
             {
             }
         }

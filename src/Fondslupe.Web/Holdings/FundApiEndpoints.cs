@@ -31,6 +31,7 @@ public static class FundApiEndpoints
             return InvalidIsinResult();
         }
 
+        context.Response.Headers.CacheControl = "no-store";
         try
         {
             return Results.Ok(funds.GetHoldings(normalizedIsin));
@@ -57,6 +58,7 @@ public static class FundApiEndpoints
             return InvalidIsinResult();
         }
 
+        context.Response.Headers.CacheControl = "no-store";
         try
         {
             return Results.Ok(funds.GetStatus(normalizedIsin));

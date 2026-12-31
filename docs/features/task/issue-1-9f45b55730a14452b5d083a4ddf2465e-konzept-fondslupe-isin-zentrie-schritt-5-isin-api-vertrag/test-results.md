@@ -21,7 +21,7 @@ Keine offenen Testfragen.
 
 | Kommando | Ergebnis |
 |----------|----------|
-| `dotnet test Fondslupe.slnx --configuration Release --no-restore --collect:"XPlat Code Coverage"` | **203/203 bestanden, 0 Fehler, 0 übersprungen** |
+| `dotnet test Fondslupe.slnx --configuration Release --no-restore --collect:"XPlat Code Coverage"` | **204/204 bestanden, 0 Fehler, 0 übersprungen** |
 | `npm run test:release` | **33/33 bestanden** |
 | `dotnet format Fondslupe.slnx --verify-no-changes --no-restore --verbosity minimal` | bestanden, keine Abweichung |
 | `git diff --check` | bestanden, keine Whitespace-Fehler |
@@ -32,9 +32,9 @@ Laufzeitumgebung der lokalen Nachweise: .NET SDK `11.0.101`, Node `24.15.0`, npm
 
 | Kennzahl | Wert |
 |----------|-----:|
-| Line Coverage gesamt | **91,68 %** (`line-rate 0.9168`; 3508 von 3826 Zeilen) |
+| Line Coverage gesamt | **91,69 %** (`line-rate 0.9169`; 3510 von 3828 Zeilen) |
 | Branch Coverage gesamt | **81,19 %** (`branch-rate 0.8119`; 1317 von 1622 Zweigen) |
-| `FundApiEndpoints` | Line 94,28 %, Branch 75,00 % |
+| `FundApiEndpoints` | Line 94,59 %, Branch 75,00 % |
 | `FundContractService` | Line 97,14 %, Branch 83,33 % |
 | `IsinValidator` | Line 100,00 %, Branch 92,50 % |
 | `FundRetrievalDisclosure` | Line 100,00 %, Branch 100,00 % |
@@ -62,6 +62,7 @@ Die anschließend erzeugten Lifecycle-Artefakte ändern keinen Produktivcode; de
 | Anforderung/Probe | Test | Ergebnis |
 |-------------------|------|----------|
 | unbekannte gültige ISIN registriert genau einmal | `UnknownValidIsin_IsRegisteredOnceAndReturnsPendingWithoutInventedData` | Bestanden: `200`, `pending`, `registered-no-retrieval-pipeline`, genau eine `funds`-Zeile, `support_state = pending` |
+| erfolgreiche Antworten nicht zwischenspeichern | Derselbe Test | Bestanden: `Cache-Control: no-store` auf `holdings` und `status` |
 | keine erfundenen Daten bei `pending` | Derselbe Test | Bestanden: `positions = null`, `snapshot/latestSnapshot = null`, `holdingsAvailable = false`, keine Snapshot-/Positions-/Validierungszeilen |
 | Retrieval-Offenlegung ehrlich | Derselbe Test und Zustandstests | Bestanden: `issuerRequestTriggered = false`, `backgroundJobQueued = false`, inerter Modus |
 | nicht-vakuoses Hintergrund-Testdouble | Derselbe Test | Bestanden: dieselbe DI-Instanz, positive Zählerkontrolle, danach null Scheduling-Aufrufe über API |
@@ -73,6 +74,7 @@ Die anschließend erzeugten Lifecycle-Artefakte ändern keinen Produktivcode; de
 | IP-Regel verletzt | Derselbe Test | Bestanden: `403 CLIENT_IP_FORBIDDEN`, keine Registrierung, Audit |
 | Widerruf zwischen Anfragen | Derselbe Test | Bestanden: vorher `200`, nach Widerruf `401`, Audit `CLIENT_REVOKED` |
 | Prozessneustart | `RegistrationAndPendingState_SurviveHostRestartWithoutCreatingBackgroundWork` | Bestanden: zweiter Host auf derselben SQLite-Datei liefert weiter `pending`, keine Hintergrundarbeit |
+| Prozessabbruch unmittelbar nach Registrierung | `ProcessKillImmediatelyAfterCommittedRegistration_PreservesSinglePendingRegistration` | Bestanden: separater Betriebssystemprozess meldet `REGISTERED` erst nach synchroner Commit-Operation, wird anschließend gewaltsam beendet; ein realer API-Host findet genau eine `pending`-Registrierung und keinen Snapshot |
 | real importierter Snapshot | `ExistingValidatedSnapshot_IsReportedTruthfullyInsteadOfInventedContractData` | Bestanden: `available`, reale Quelle, Stichtag/Metadaten und persistente Position, keine Erfindung |
 | `stale` mit vorhandenem Snapshot | `StaleAndUnsupportedStates_KeepExistingSnapshotFactsHonestWithoutTriggeringRetrieval` | Bestanden: `stale`, `valid-snapshot-stale`, `holdingsAvailable = true`, reale Snapshotdaten/Positionen bleiben sichtbar |
 | `unsupported` mit vorhandenem Snapshot | Derselbe Test | Bestanden: `unsupported`, Grund unverändert, vorhandene persistente Snapshotfakten bleiben ehrlich sichtbar, keine Retrieval-Flags |
@@ -84,11 +86,11 @@ Die anschließend erzeugten Lifecycle-Artefakte ändern keinen Produktivcode; de
 - Der Produktivdiff der ISIN-API enthält keinen `HttpClient`, keine Socket-API, kein natives Curl und keine Emittenten-URL-Ausführung.
 - `fixture://issuer/holdings.csv` ist nur ein persistierter Testquellschlüssel des internen Snapshot-Fixtures und keine abrufbare Netzadresse.
 - Es wurde kein neuer `IHostedService`, Timer, Auftrag oder Auftragsstore ergänzt.
-- Die allgemeinen `NetworkUsageGuardTests` und der Hygiene-/Konventionstestbestand laufen im vollständigen `203/203`-Lauf mit.
+- Die allgemeinen `NetworkUsageGuardTests` und der Hygiene-/Konventionstestbestand laufen im vollständigen `204/204`-Lauf mit.
 
 ## Besonderheit des ersten Coverage-Versuchs
 
-Ein erster vollständiger Coverage-Lauf endete nicht wegen eines Produktiv- oder Testdefekts, sondern weil ein bereits vorher existierendes ignoriertes Coverage-Artefakt im Arbeitsbaum einen absoluten lokalen Pfad enthielt und der Repository-Hygiene-Konventionstest dieses Artefakt korrekt beanstandete. Die ignorierten Testergebnisverzeichnisse wurden entfernt; der unmittelbar wiederholte vollständige Lauf erzeugte das oben genannte saubere Endergebnis `203/203`. Dieser Verlauf wird festgehalten, damit der einmalige rote Lauf nicht mit einem fachlichen Defekt verwechselt wird.
+Ein erster vollständiger Coverage-Lauf endete nicht wegen eines Produktiv- oder Testdefekts, sondern weil ein bereits vorher existierendes ignoriertes Coverage-Artefakt im Arbeitsbaum einen absoluten lokalen Pfad enthielt und der Repository-Hygiene-Konventionstest dieses Artefakt korrekt beanstandete. Die ignorierten Testergebnisverzeichnisse wurden entfernt; der unmittelbar wiederholte vollständige Lauf erzeugte das oben genannte saubere Endergebnis `204/204`. Dieser Verlauf wird festgehalten, damit der einmalige rote Lauf nicht mit einem fachlichen Defekt verwechselt wird.
 
 ## npm-Audit-Einordnung
 

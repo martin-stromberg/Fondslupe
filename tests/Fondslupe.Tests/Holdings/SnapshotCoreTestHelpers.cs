@@ -85,6 +85,25 @@ internal static class SnapshotCoreTestHelpers
             "Stock");
     }
 
+    public static string GetSnapshotCrashProbePath()
+    {
+        var testOutputDirectory = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = testOutputDirectory.Parent?.Name ?? "Debug";
+        var targetFramework = testOutputDirectory.Name;
+        var repositoryRoot = testOutputDirectory.Parent?.Parent?.Parent?.Parent?.Parent?.FullName
+            ?? throw new InvalidOperationException("The repository root could not be derived from the test output path.");
+        var probeDll = Path.Combine(
+            repositoryRoot,
+            "tests",
+            "Fondslupe.SnapshotCrashProbe",
+            "bin",
+            configuration,
+            targetFramework,
+            "Fondslupe.SnapshotCrashProbe.dll");
+        Assert.True(File.Exists(probeDll), $"Snapshot crash probe assembly missing at '{probeDll}'. Build the solution before running tests.");
+        return probeDll;
+    }
+
     public static long ScalarInt64(Fondslupe.Web.Infrastructure.DatabaseInitializer database, string sql)
     {
         using var connection = database.OpenConnection();

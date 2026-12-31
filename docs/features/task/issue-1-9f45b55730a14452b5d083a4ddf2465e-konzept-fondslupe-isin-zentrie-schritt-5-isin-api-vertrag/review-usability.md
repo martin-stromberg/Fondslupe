@@ -26,6 +26,7 @@ Keine offenen Usability-Fragen für diesen Vertragsmeilenstein.
 | Holdings lesen | Derselbe Zustand wird wiederverwendet; Positionsdaten existieren nur, wenn ein realer Snapshot existiert. | Bestanden. |
 | Neue ISIN anfragen | Der Konsument muss keine separate Registrierungsoperation kennen. Die erste Anfrage registriert idempotent und antwortet nicht blockierend. | Bestanden; projektplangegebene GET-Nebenwirkung ist dokumentiert. |
 | Wiederholte/parallele Anfragen | Der Konsument braucht keine clientseitige Dedupe-Logik für die Registrierung. | Bestanden; keine Duplikate und konsistente Zustände. |
+| Aktualität der Zustandsantwort | Erfolgreiche Antworten werden nicht als wiederverwendbaren Cache-Bestand ausgewiesen. | Bestanden; `Cache-Control: no-store` ist gesetzt und dokumentiert. |
 | Kleinschreibung | Die Antwort normalisiert auf die kanonische Großschreibung und erzeugt keine zweite Registrierung. | Bestanden. |
 | Ungültige ISIN | Der Konsument kann Syntax-/Prüfzifferfehler eindeutig von fachlichem `pending` unterscheiden: `400 INVALID_ISIN` statt `200`. | Bestanden. |
 | Fehlende Berechtigung | Bestehende Client-Security-Fehler bleiben unverändert; es entsteht kein zweites Sicherheitsmodell. | Bestanden für fehlendes Token, Scope, IP-Regel und Widerruf. |
