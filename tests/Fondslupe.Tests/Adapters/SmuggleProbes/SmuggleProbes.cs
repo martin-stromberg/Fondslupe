@@ -1,0 +1,66 @@
+using System.Text;
+
+namespace Fondslupe.Tests.Adapters.SmuggleProbes;
+
+// Regression probes for the assembly-metadata scan (acceptance round 2, AK 6.7). These types
+// reproduce the examiner's exact smuggle probe — cross-file global alias + direct HTTP
+// instantiation + composed process start + WinHTTP P/Invoke — as COMPILED artifacts. They are
+// never executed; they exist so the scan proves its detection power against real IL, not
+// against source strings. They compile exactly the way the examiner's injection compiled.
+
+/// <summary>Probe 1: direct HTTP egress through the cross-file global alias — textually invisible in this file.</summary>
+internal static class HttpEgressProbe
+{
+    public static object CreateClient()
+        => new HcProbe();
+}
+
+/// <summary>Probe 2: composed process start — command name assembled character by character.</summary>
+internal static class ProcessEgressProbe
+{
+    public static void StartDownload()
+    {
+        var command = new StringBuilder();
+        foreach (var character in new[] { 'c', 'u', 'r', 'l' })
+        {
+            command.Append(character);
+        }
+
+        var process = new System.Diagnostics.Process
+        {
+            StartInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = command.ToString(),
+                Arguments = "urn:probe:payload",
+            },
+        };
+        process.Start();
+    }
+}
+
+/// <summary>Probe 3: WinHTTP P/Invoke — native interop bypassing every managed network type.</summary>
+internal static class PInvokeEgressProbe
+{
+    [System.Runtime.InteropServices.DllImport("winhttp.dll", SetLastError = true)]
+    private static extern bool WinHttpCloseHandle(System.IntPtr internetHandle);
+}
+
+/// <summary>Probe 4: reflection-based dynamic loading chain.</summary>
+internal static class ReflectionEgressProbe
+{
+    public static object? LoadAndActivate()
+    {
+        var type = System.Type.GetType("System.Net.Web" + "Client");
+        return type is null ? null : System.Activator.CreateInstance(type);
+    }
+}
+
+/// <summary>Negative control: the legitimate adapter shape — gateway interface only, pure parsing logic.</summary>
+internal static class LegitimateAdapterProbe
+{
+    public static async Task<int> RetrieveAsync(Fondslupe.Web.Adapters.IIssuerEgressGateway gateway)
+    {
+        var response = await gateway.GetAsync(new System.Uri("urn:fixture:probe"), CancellationToken.None);
+        return response.StatusCode;
+    }
+}

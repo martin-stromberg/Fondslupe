@@ -233,6 +233,68 @@ public sealed class HsbcHoldingsAdapterTests
         Assert.False(string.IsNullOrWhiteSpace(scenario));
     }
 
+    /// <summary>
+    /// Error-cell matrix rows (acceptance deviation 1, second round): genuine Excel error cells
+    /// (#N/A, error code 42, in every key field incl. the optional ISIN/country columns and the
+    /// reference date) are corruption evidence, never legitimate emptiness. They surface as null
+    /// at the value layer, so without the central error check they were silently imported. Every
+    /// fixture is a verified single-cell mutation whose unmutated remainder would import fine.
+    /// </summary>
+    [Theory]
+    [InlineData(AdapterFixture.ErrorIsinFile, "#N/A error in the optional ISIN cell")]
+    [InlineData(AdapterFixture.ErrorCountryFile, "#N/A error in the optional country cell")]
+    [InlineData(AdapterFixture.ErrorNameFile, "#N/A error in the security-name cell")]
+    [InlineData(AdapterFixture.ErrorWeightFile, "#N/A error in the weighting cell")]
+    [InlineData(AdapterFixture.ErrorDateFile, "#N/A error in the reference-date cell")]
+    [InlineData(AdapterFixture.BooleanIsinFile, "boolean-typed ISIN cell")]
+    public async Task ErrorAndBooleanCells_ProduceControlledInvalidFormatErrorWithoutPositions(string fixtureFile, string scenario)
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(fixtureFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Equal(1, gateway.CallCount);
+        Assert.False(string.IsNullOrWhiteSpace(scenario));
+    }
+
+    /// <summary>
+    /// Formula matrix rows (acceptance deviation 1, second round): the verified export contains
+    /// zero formula records, so every formula shape is structural corruption — including the
+    /// dangerous cached forms whose value layer is indistinguishable from correctly typed cells
+    /// (verified cellwise identical to the golden fixture) and the uncached xlwt shape that
+    /// silently degraded the Apple ISIN to null before this correction.
+    /// </summary>
+    [Theory]
+    [InlineData(AdapterFixture.FormulaUncachedIsinFile, "uncached formula in the ISIN cell (acceptance probe)")]
+    [InlineData(AdapterFixture.FormulaCachedIsinFile, "formula with correct cached string in the ISIN cell")]
+    [InlineData(AdapterFixture.FormulaCachedWeightFile, "formula with correct cached number in the weighting cell")]
+    public async Task FormulaCells_ProduceControlledInvalidFormatErrorWithoutPositions(string fixtureFile, string scenario)
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(fixtureFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Equal(1, gateway.CallCount);
+        Assert.False(string.IsNullOrWhiteSpace(scenario));
+    }
+
+    [Fact]
+    public async Task CachedValueFormula_IsRejectedDespiteCellwiseIdenticalValues()
+    {
+        // Explicit non-vacuity proof of the record-level scan: the cached-ISIN formula fixture
+        // carries the byte-correct Apple ISIN as its cached result — value-level reading alone
+        // could never reject it. The rejection must therefore come from the FORMULA record scan,
+        // and its error message names the formula evidence.
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.FormulaCachedIsinFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("formula", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task TypeCorruptedIsinCell_DoesNotSilentlyDropTheIsin()
     {

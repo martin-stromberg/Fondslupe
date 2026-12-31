@@ -13,6 +13,15 @@
     "hsbc-mutated-empty-name.xls": "First data row security-name cell emptied; everything else unchanged",
     "hsbc-mutated-empty-currency.xls": "First data row currency cell emptied; everything else unchanged",
     "hsbc-mutated-text-date.xls": "Reference date cell (row 3, column B) delivered as text '2026-12-09' instead of a numeric Excel date",
-    "hsbc-mutated-text-weight.xls": "First data row weighting cell delivered as text '5.95402' instead of a number"
+    "hsbc-mutated-text-weight.xls": "First data row weighting cell delivered as text '5.95402' instead of a number",
+    "hsbc-mutated-boolean-isin.xls": "First data row ISIN cell typed as boolean TRUE instead of text",
+    "hsbc-mutated-error-isin.xls": "First data row ISIN cell is a genuine Excel error cell #N/A (BIFF BOOLERR, error code 42) — the round-2 acceptance probe; value layer reads it as null",
+    "hsbc-mutated-error-country.xls": "First data row country cell is a genuine #N/A error cell",
+    "hsbc-mutated-error-name.xls": "First data row security-name cell is a genuine #N/A error cell",
+    "hsbc-mutated-error-weight.xls": "First data row weighting cell is a genuine #N/A error cell",
+    "hsbc-mutated-error-date.xls": "Reference date cell (row 3, column B) is a genuine #N/A error cell",
+    "hsbc-mutated-formula-uncached-isin.xls": "First data row ISIN cell is an xlwt-written formula without calculated cache — the round-2 acceptance probe that degraded the ISIN to null/empty at the value layer",
+    "hsbc-mutated-formula-cached-isin.xls": "First data row ISIN cell is a formula carrying the CORRECT cached string US0378331005 — cellwise identical to the golden fixture at the value layer, distinguishable only by the FORMULA record",
+    "hsbc-mutated-formula-cached-weight.xls": "First data row weighting cell is a formula carrying the CORRECT cached number 5.95402 — cellwise identical at the value layer"
   }
 }

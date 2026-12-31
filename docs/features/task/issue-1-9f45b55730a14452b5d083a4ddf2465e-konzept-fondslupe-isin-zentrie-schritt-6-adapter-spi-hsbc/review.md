@@ -148,3 +148,162 @@ git-Metadaten/-Executable greift der strikte Vollscan als Fallback. Regressionst
 Abdeckung (Testdatei selbst enthalten, >100 Dateien) und den `TestResults/`-Ausschluss.
 Verifikation des Prüfer-Szenarios: zwei aufeinanderfolgende Coverage-Vollläufe im selben
 Arbeitsbaum jetzt beide 270/270 grün (vorher 233/233, dann 232/233-Fehlschlag).
+
+
+---
+
+# Korrektur-Durchlauf 2 (Abnahme-Durchlauf-2 Abweichungen 1/2 + autorisierter Fixture-Zusatz) — 2026-12-31
+
+## Abweichung 1 (AK 6.3): Excel-Fehlerzellen und unberechnete Formeln — komplette Zelltyp-Matrix
+
+Recherche-Ergebnis zur Repräsentation in ExcelDataReader 3.9.0 (BIFF/`.xls`, verifiziert am
+Quelltext der referenzierten Version und an xlrd-Gegenproben): Fehlerzellen (`#N/A`, `#REF!`,
+`#VALUE!` …) sind BIFF-`BOOLERR`-Records mit Error-Flag; `GetValue` liefert dafür `null`, erst
+`GetCellError(i)` liefert den nichtleeren `CellError` — an der Werteebene von echter Leere
+**nicht unterscheidbar**. Formelzellen löst ExcelDataReader grundsätzlich zum gecachten
+Ergebnis auf: Eine Formel mit korrektem Cache ist von einer getippten Zelle **an keiner
+Reader-API unterscheidbar**; eine unberechnete Formel (xlwt-Form: String-Typmarker ohne
+brauchbaren Folge-`STRING`-Record) degradiert zu `null`/Leerstring — ebenfalls nicht von
+legitimer Leere unterscheidbar. Konsequenz: Fehlerzellen sind über die Reader-API
+(`GetCellError`) behandelbar, Formeln **nur auf Record-Ebene** unterhalb der Werte-API.
+
+Daraus die vollständige Zelltyp-Matrix (jede Zeile durch mindestens einen Fixture-Test belegt):
+
+| Zellzustand | BIFF-Form | `GetValue` | `GetCellError` | Entscheidung |
+|---|---|---|---|---|
+| Text | LABELSST/LABEL | string | null | feldtypabhängig legitim |
+| Zahl/Datum | NUMBER/RK/INTEGER | double/DateTime | null | nur in numerischen Feldern legitim |
+| Boolean | BOOLERR ohne Error-Flag | bool | null | kontrollierter Fehler (kein Feld ist boolesch) |
+| **Fehlerzelle** (`#N/A` etc.) | BOOLERR mit Error-Flag | null | **nicht null** | **kontrollierter Fehler in JEDEM Feld** — niemals legitime Leere |
+| echte Leere | kein Record | null | null | legitimes `null` nur für ISIN/Land (105/100 Zeilen des Originals, verifiziert ctype `XL_CELL_EMPTY`); für Name/Währung/Gewicht kontrollierter Fehler |
+| Formel mit Cache-Zahl/-Text/-Boolean | FORMULA (+ggf. STRING) | korrekter Wert | null | **kontrollierter Fehler** — FORMULA-Recordscan; wertebenen-identisch, nie unterscheidbar |
+| Formel mit Cache-Fehler | FORMULA Error-Typ | null | nicht null | kontrollierter Fehler (doppelt abgesichert) |
+| Formel mit Leerstring-Cache | FORMULA EmptyString | `""` | null | kontrollierter Fehler (Recordscan) |
+| unberechnete Formel | FORMULA ohne brauchbaren Cache | null/`""` | null | **kontrollierter Fehler** — exakte Prüfer-Probe |
+
+**Systematische Fail-closed-Begründung der Formelzeile:** Das verifizierte Original enthält
+nachweislich **null FORMULA-Records** (und null BOOLERR-Records) im gesamten Workbook-Stream —
+gezählt am rohen BIFF-Recordstrom, 231836 Bytes exakt bis zum Streamende abgelaufen. Ein
+maschinell erzeugter HSBC-Export kennt keine Formeln; jede Formel ist daher strukturelle
+Korruptions- oder Manipulationsevidenz, unabhängig davon, ob ihr Cache zufällig korrekte Werte
+vorspiegelt. Das ist dieselbe Typmatrix-Logik wie bei numerischen ISIN-Zellen: Abweichung von
+der verifizierten Originalgestalt wird verworfen statt interpretiert.
+
+Umsetzung: (a) `GetCellError`-Prüfung zentral in `GetCellValue` — damit erfasst **jede**
+Zelllesung des Sheets (Datenfelder, Stichtag, Header, Leerzeilenprüfung) Fehlerzellen als
+kontrollierten `invalid-format`-Fehler, auch in optionalen Feldern. (b) Neuer produktiver
+Recordscan `BiffWorkbookStructureGuard` vor dem ExcelDataReader-Parse: ein minimaler,
+vollständiger OLE-Compound-Reader (reguläre FAT-Ketten, Mini-Stream/Mini-FAT für kleine
+Streams, Version-4-Sektorgrößen, DIFAT-Ketten, Zyklus-/Längen-Guards) extrahiert den
+Workbook-Stream; der längenpräfixierte BIFF-Recordscan verwirft jeden FORMULA-Record
+(`0x0006`/`0x0206`/`0x0406`). Der Scan läuft exakt dieselbe Recordkette wie ExcelDataReader
+selbst — eine für den Scan nicht mehr verfolgbare Kette scheitert auch den Reader, es gibt
+keinen Importpfad an der Prüfung vorbei. Strukturelle OLE-Fehler schlagen kontrolliert fehl
+(fail-closed), wie es der Reader ohnehin täte.
+
+Positivanker gegen Überrejecting: Die 105 ISIN-/100 Land-Leerzellen des Originals sind
+verifiziert **echte Leerzellen** (xlrd ctype 0 = `XL_CELL_EMPTY` = kein Zellrecord, nicht
+BLANK-mit-Format und keine Fehler-/Formelzellen) und importieren weiterhin als legitimes
+`null` — Golden-Test unverändert grün, jetzt gegen die bereinigte Fixture.
+
+Fixture-Erzeugung: Der committed Generator erzeugt die neuen Ein-Zell-Mutationen reproduzierbar
+— Fehlerzellen über xlwts `set_cell_error` (echte BOOLERR-Records, xlrd ctype 5 Wert 42),
+boolesche Zellen über `set_cell_boolean`, unberechnete Formeln über `xlwt.Formula`,
+cache-tragende Formeln über dokumentierte handcodierte BIFF-Records (FORMULA + STRING).
+Zellweise Verifikation: jedes Fehlerfixture exakt eine Zelldifferenz; die Cache-Formel-Fixtures
+**null Zelldifferenzen** bei einem FORMULA-Record — der gefährlichste Fall ist damit bewiesen
+abgedeckt. Die 13 Bestandsfixtures regenerieren byte-identisch.
+
+## Abweichung 2 (AK 6.7): Architekturentscheidung — Beweisebene Assembly-Metadaten statt Source-Text
+
+**Entscheidung: Wechsel der primären Beweisebene auf die Assembly-Metadaten-Analyse**
+(Mono.Cecil 0.11.6, MIT-Lizenz, ausschließlich Testabhängigkeit — kein Produktivcode,
+keine Paketabhängigkeit der Anwendung).
+
+Begründung: Der Prüfer hat mit der cross-file-Alias-Probe den strukturellen Schwachpunkt jeder
+Quelltextanalyse benannt: Aliase, using static, Vollqualifizierung und Whitespace-Formen sind
+**textuell** verschieden, aber **kompiliert identisch**. Ein Textscan müsste die volle
+C#-Semantik (projektweite Aliasauflösung über Dateigrenzen, using static, generische
+Konstruktionen) nachbauen — das ist der unmögliche Teil, und genau dort scheiterte die Probe.
+Der Compiler hat diese Auflösung bereits korrekt geleistet: In den Metadaten ist `new Hc()`
+mit globalem Alias exakt dieselbe `System.Net.Http.HttpClient`-Typreferenz wie die direkte
+Schreibweise; `DllImport` ist als Methodenattribut sichtbar, egal wie deklariert; Prozessstart
+ist eine `System.Diagnostics.Process`-Referenz, egal wie das Kommando zusammengesetzt wurde.
+Die Analyse kompilierter Assemblies ist gegen die gesamte realistische Klasse der
+Quelltext-Tricks immun, weil sie auf der Ebene arbeitet, auf der es diese Tricks nicht mehr
+gibt. Der Quelltextscan bleibt als ergänzende Frühwarnschicht erhalten, ist aber nicht mehr
+Teil der Beweisführung.
+
+Umsetzung (`tests/Fondslupe.Tests/Adapters/AdapterMetadataScan.cs`):
+
+- **Adapterscope** (alle Typen unter `Fondslupe.Web.Adapters` außer dem einen sanktionierten
+  Gateway, inklusive aller compilergenerierten Nested-Types für Lambdas/Closures/Statemachines):
+  vollständiges Verbot von `System.Net.*`-Typreferenzen, `System.Diagnostics.Process`,
+  dynamischer Lade-Oberfläche (`System.Reflection.Assembly`/`Module`, `Reflection.Emit`,
+  `System.Runtime.Loader`, `Type.GetType`, `Activator.CreateInstance`, `Assembly.Load`,
+  `MethodInfo.Invoke`), dynamischem Dispatch (RuntimeBinder/CallSite), Referenzen auf die
+  konkrete Gateway-Klasse und P/Invoke. Geprüft werden Feldtypen, Methodensignaturen und jede
+  IL-Instruktion (Methoden-/Feld-/Typreferenzen).
+- **Präzisierung nach erstem Lauf:** `System.Reflection.MemberInfo` flog als false positive
+  heraus — `value.GetType().Name` in Fehlermeldungen erbt `get_Name` von `MemberInfo`. Das ist
+  harmlose Introspektion und lädt nichts; verboten ist nur die **Lade**-Oberfläche. `typeof()`
+  und instanzielles `GetType()` bleiben erlaubt — der compile-zeitliche Typ, den sie
+  inspizieren, wird ohnehin als Typreferenz erfasst, sodass kein Loch entsteht.
+- **Assemblyweite Backstops** (namespace-disziplinunabhängig, gegen das Ausweichen in
+  Hilfstypen außerhalb des Adapter-Namespace): kein einziges P/Invoke in `Fondslupe.Web.dll` —
+  native Interop hat in dieser Anwendung keinen legitimen Platz (alle Laufzeitdienste sind
+  managed erreichbar, Bestandsaufnahme bestätigt: kein produktives DllImport), und exakt eine
+  Implementierung von `IIssuerEgressGateway` — eine zweite Implementierung ist genau der
+  Gateway-Umgehungsvektor.
+- Abgestufte Granularität statt Namespace-Rundumschlag: legitime nicht-egress-fähige
+  `System.Net`-Verwendungen außerhalb der Adapter (IP-Adressvergleich in
+  `Security/ClientIpRuleMatcher`, Binding-Konfiguration) bleiben zulässig — der Adapterscope
+  ist die AK-6.7-Schutzfläche, und dort gilt die Totalsperre.
+
+**Regressionstests mit der exakten Prüfer-Probe als kompiliertem Artefakt** (niemals
+ausgeführt, nur gescannt): cross-file globaler Alias (`global using` in einer separaten Datei)
+plus HTTP-Direktinstanziierung, komponierter Prozessstart, WinHTTP-P/Invoke,
+Reflection-Kette — jede Probe einzeln nachgewiesen erkannt, Negativkontrolle sauber. Die
+Tests werden rot, sobald der Scan entfernt oder abgeschwächt wird, weil sie die Existenz der
+Verstöße in den kompilierten Proben asserten.
+
+**Ehrliche verbleibende Grenze:** Gegen vorsätzlich bösartigen Code, der Payloads zur Laufzeit
+aus Daten komponiert (verschlüsselte oder extern nachgeladene eigenständige Binaries,
+Shellcode in reinen Datenarrays) ist keine statische Analyse vollständig; die Verteidigung
+dort bleibt Reviewpflicht und Merge-Prozess. Der Metadatenscan schließt aber die gesamte
+realistische Klasse gewöhnlicher C#-Umgehungen — Aliase, Indirektionen, Drittbibliotheken,
+Prozess-Egress, P/Invoke, Reflection-Laden —, denn jede davon hinterlässt zwingend
+Metadatenreferenzen oder P/Invoke-Attribute in der kompilierten Assembly. Diese Grenze wird
+benannt statt implizit Vollständigkeit zu behaupten.
+
+## Autorisierter Zusatzpunkt: Fixture-Metadaten-Bereinigung mit zweistufiger Provenienz
+
+Umsetzung der Orchestrierungsentscheidung: Die personenbezogenen Metadaten der Golden-Fixture
+(individuelle Unternehmens-E-Mail im BIFF-WriteAccess-Nutzerfeld; derselbe Personenname in den
+OLE-Dokumenteigenschaften „Autor" und „zuletzt gespeichert von") sind längentreu durch
+Leerzeichen ersetzt. Vorgehen exakt nach der vom Prüfer verifizierten Methode:
+
+- Committed deterministisches Patch-Skript `sanitize-golden-fixture.py`: hash-pinnt das Original
+  (SHA-256 `50284e06…79dc`), ersetzt drei dokumentierte absolute Bytebereiche (0x22b/20,
+  0x38c80/9, 0x38c94/9) durch gleich lange Leerzeichen, verifiziert den bereinigten Hash und die
+  unveränderte Bytezahl. Die personenbezogenen Inhalte selbst sind im Skript bewusst **nicht**
+  enthalten — Positionen und Längen genügen, weil der Eingabehash das byte-identische Original
+  erzwingt.
+- **Unabhängiger Verifikationsnachweis:** Der bereinigte Hash
+  `036d526b1f73925b72628a97182151f247bda688e33307feabb7805ac6b9a012` stimmt exakt mit dem Hash
+  überein, den der unabhängige Prüfer in seiner eigenen lokalen Bereinigungsprobe ermittelt und
+  in acceptance-schritt-6.2.md dokumentiert hatte — zwei unabhängig erzeugte Bereinigungen
+  desselben Originals führen zum selben Ergebnis.
+- Zweistufige Provenienz im `*.provenance.json`: Original-Hash und Aufzeichnungsmetadaten als
+  unveränderte Herkunftsbehauptung, Bereinigungsmethode/-skript/-grund und bereinigter Hash;
+  ein späterer Prüfer kann das Original erneut von HSBC beziehen, denselben Patch anwenden und
+  vergleichen.
+- Verifikation nach Bereinigung: 1290 Positionszeilen unverändert (Gewichtssumme 99,99988,
+  Apple-Zeile exakt, 105/100 Leerzellen), xlrd liest 1297×8, der Adapter importiert weiterhin
+  vollständig (Golden-Test grün, jetzt gegen die bereinigte Datei); die Mutationsfixtures sind
+  von vornherein frei von den Personenmetadaten (xlwt-Neuschreibung ohne diese Felder),
+  maschinell verifiziert.
+- Ehrliche Restgrenze: Die Git-Historie des Feature-Branches enthält die vorherige,
+  unbereinigte Fixture-Version. Eine nachträgliche Historienumschreibung ist destruktiv und
+  wurde nicht vorgenommen; die Bereinigung gilt für den Repository-Bestand ab diesem Commit.
+  Der Personenname und die E-Mail werden in keinem committed Artefakt erneut dokumentiert.

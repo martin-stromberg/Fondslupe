@@ -43,10 +43,18 @@ Lastschonungsanforderung verletzen).
   `https://www.assetmanagement.hsbc.co.uk/api/v1/download/document/{isin}/gb/en/holdings`
   (pro Abruf genau ein GET, keine Fondslisten-Scans).
 - Original-Fixture: `tests/Fondslupe.Tests/Holdings/Fixtures/hsbc-ie00b4x9l533-holdings-2026-12-31.xls`,
-  einmalig bewusst live aufgezeichnet am 2026-12-31 (HTTP 200, `application/xls`, 243200 Bytes,
-  SHA-256 `50284e06bd64a9ed14724360a248b37cd598a285786cf608b0eee1bb78cc79dc` — siehe
-  `*.provenance.json` neben der Fixture). Automatisierte Tests nutzen ausschließlich diese
-  Aufzeichnung und führen keinerlei Netzaufrufe durch.
+  einmalig bewusst live aufgezeichnet am 2026-12-31 (HTTP 200, `application/xls`, 243200 Bytes).
+  Zweistufige Provenienz: die byte-identische HSBC-Originalauslieferung trug SHA-256
+  `50284e06bd64a9ed14724360a248b37cd598a285786cf608b0eee1bb78cc79dc`; die committete Fixture ist
+  die datenminimierte Variante (SHA-256 `036d526b1f73925b72628a97182151f247bda688e33307feabb7805ac6b9a012`),
+  bei der ausschließlich drei personenbezogene Metadatenfelder (BIFF-WriteAccess-Nutzerfeld sowie
+  Autor/„zuletzt gespeichert von" in den OLE-Dokumenteigenschaften) längentreu durch Leerzeichen
+  ersetzt wurden — Bytezahl, OLE-/BIFF-Struktur und alle 1290 Positionszeilen sind unverändert.
+  Patch-Skript, Bytebereiche und beide Hashes sind in `sanitize-golden-fixture.py` und
+  `*.provenance.json` neben der Fixture dokumentiert; ein Prüfer kann das Original erneut von
+  HSBC beziehen, denselben deterministischen Patch anwenden und den bereinigten Hash vergleichen.
+  Automatisierte Tests nutzen ausschließlich diese Aufzeichnung und führen keinerlei Netzaufrufe
+  durch.
 - Mutationsfixtures (`hsbc-mutated-*.xls`) sind mechanisch aus dem Original abgeleitet
   (Zellwerte 1:1 kopiert, jeweils genau eine deklarierte strukturelle Mutation), dokumentiert in
   `hsbc-mutated-fixtures.provenance.json`.

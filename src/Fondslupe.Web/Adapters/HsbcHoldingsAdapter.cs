@@ -117,6 +117,12 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
         referenceDate = default;
         try
         {
+            // Structural corruption evidence beneath the cell-value layer: the verified HSBC
+            // export is machine-generated without a single formula, so any FORMULA record is
+            // rejected before value reading — a formula must never impersonate a typed value
+            // through its cached result nor degrade to fake emptiness when uncached.
+            BiffWorkbookStructureGuard.ThrowIfWorkbookContainsFormulas(body);
+
             using var stream = new MemoryStream(body, writable: false);
             using var reader = ExcelReaderFactory.CreateReader(stream);
             do
@@ -336,8 +342,32 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
     private static bool IsCellText(IExcelDataReader reader, int column, string expected)
         => string.Equals(GetCellText(reader, column), expected, StringComparison.Ordinal);
 
+    /// <summary>
+    /// Central cell access for every field of the sheet. An Excel error cell (#N/A, #REF!,
+    /// #VALUE! and the other error literals) surfaces as null at the value layer — it is never
+    /// legitimate emptiness, so it fails controlled here for every field, optional ones
+    /// included, instead of silently dropping the field. Formula cells whose cached result is
+    /// an error are covered by the same error marker; formula cells with any other cached or
+    /// missing result are already rejected structurally before parsing.
+    /// </summary>
     private static object? GetCellValue(IExcelDataReader reader, int column)
-        => column < reader.FieldCount ? reader.GetValue(column) : null;
+    {
+        if (column >= reader.FieldCount)
+        {
+            return null;
+        }
+
+        if (reader.GetCellError(column) is { } cellError)
+        {
+            throw new AdapterException(
+                "invalid-format",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"A HSBC holdings cell carries the Excel error value {cellError}; error cells are corruption evidence, never legitimate emptiness."));
+        }
+
+        return reader.GetValue(column);
+    }
 
     private static string? GetCellText(IExcelDataReader reader, int column)
         => GetCellValue(reader, column) as string;

@@ -65,6 +65,15 @@ internal static class AdapterFixture
     public const string EmptyCurrencyFile = "hsbc-mutated-empty-currency.xls";
     public const string TextDateFile = "hsbc-mutated-text-date.xls";
     public const string TextWeightFile = "hsbc-mutated-text-weight.xls";
+    public const string BooleanIsinFile = "hsbc-mutated-boolean-isin.xls";
+    public const string ErrorIsinFile = "hsbc-mutated-error-isin.xls";
+    public const string ErrorCountryFile = "hsbc-mutated-error-country.xls";
+    public const string ErrorNameFile = "hsbc-mutated-error-name.xls";
+    public const string ErrorWeightFile = "hsbc-mutated-error-weight.xls";
+    public const string ErrorDateFile = "hsbc-mutated-error-date.xls";
+    public const string FormulaUncachedIsinFile = "hsbc-mutated-formula-uncached-isin.xls";
+    public const string FormulaCachedIsinFile = "hsbc-mutated-formula-cached-isin.xls";
+    public const string FormulaCachedWeightFile = "hsbc-mutated-formula-cached-weight.xls";
 
     public static byte[] Load(string fileName)
     {

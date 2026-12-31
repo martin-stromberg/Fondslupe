@@ -15,6 +15,15 @@
 
 `DylanMerigaud/ucits-etf-issuer-holdings` steht unter MIT-Lizenz. Es entsteht weder eine Paket- noch eine Codeabhängigkeit; die Referenz wurde ausschließlich fachlich bewertet (docs/help/adapter-spi-hsbc.md). Keine Lizenzkonflikte.
 
+## Ergänzung Korrektur-Durchlauf 2: Test-only-Abhängigkeit Mono.Cecil
+
+| Paket | Version | Lizenz | Nachweis | Bewertung |
+|---|---|---|---|---|
+| Mono.Cecil | 0.11.6 | MIT | NuGet-nuspec license expression MIT, Projektrepository github.com/jbevain/cecil | zulässig |
+
+- Ausschließlich Testabhängigkeit () für den Assembly-Metadaten-Scan (AK 6.7);
+  kein Produktivcode, nicht Teil der ausgelieferten Pakete, keine transitive Laufzeitabhängigkeit der Anwendung.
+
 ## Bestandsabhängigkeiten
 
 Unverändert aus den Schritten 1–5; keine neuen Konflikte.

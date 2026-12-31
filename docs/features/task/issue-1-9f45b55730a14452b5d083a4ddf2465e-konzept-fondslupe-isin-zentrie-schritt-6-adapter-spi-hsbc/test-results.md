@@ -81,3 +81,42 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 | Text typisierter Stichtag | `invalid-format` — entleerter Stichtag bleibt `missing-reference-date` |
 | Text typisiertes Gewicht | `invalid-format` |
 | Legitime Leere (105 ISIN-/100 Land-leere Zeilen der Golden-Fixture) | weiterhin importiert, Leere bleibt erhalten — kein Überrejecting |
+
+---
+
+## Korrektur-Durchlauf 2 (2026-12-31, nach Abnahme-Durchlauf-2 Abweichungen 1/2 + autorisierter Fixture-Zusatz)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test` (vollständig, Debug) | **288/288 bestanden**, 0 Fehler |
+| `npm run test:release` | bestanden (fail 0) |
+| `dotnet format --verify-no-changes` | **sauber** |
+
+### Neue Tests des zweiten Korrekturdurchlaufs (18 netto)
+
+| Testdatei | Tests | Inhalt |
+|---|---|---|
+| `HsbcHoldingsAdapterTests` | +10 | Sechs-Fälle-Theorie `ErrorAndBooleanCells_ProduceControlledInvalidFormatErrorWithoutPositions` (echte `#N/A`-Fehlerzellen in optionaler ISIN-/Länderzelle, Name, Gewicht und Stichtag plus boolesche ISIN-Zelle — jeweils verifizierte Ein-Zell-Mutation), Drei-Fälle-Theorie `FormulaCells_ProduceControlledInvalidFormatErrorWithoutPositions` (unberechnete xlwt-Formel = exakte Prüfer-Probe, Formel mit korrektem Text-Cache, Formel mit korrektem Zahl-Cache), Nicht-Vakuum-Beweis `CachedValueFormula_IsRejectedDespiteCellwiseIdenticalValues` (zellweise identische Werte — nur der Recordscan kann verwerfen) |
+| `AdapterMetadataScanTests` | +8 | Produktiv-Adapterscan sauber + Nicht-Vakuum-Anker auf `HsbcHoldingsAdapter`; assemblyweite Backstops (kein P/Invoke in `Fondslupe.Web.dll`, exakt eine `IIssuerEgressGateway`-Implementierung); vier Detektionsnachweise gegen die **kompilierte** exakte Prüfer-Probe (cross-file globaler Alias + HTTP-Direktinstanziierung, komponierter Prozessstart, WinHTTP-P/Invoke, Reflection-Kette `Type.GetType`+`Activator.CreateInstance`); Negativkontrolle legitime Adapterform |
+
+### Fehler-Injektionen des zweiten Korrekturdurchlaufs
+
+| Injektion | Ergebnis |
+|---|---|
+| `#N/A`-Fehlerzelle (BIFF BOOLERR, Fehlercode 42) in optionaler ISIN-Zelle — Prüfer-Probe | `invalid-format`, kein Import — vorher erfolgreicher Import mit `Isin = null` |
+| `#N/A`-Fehlerzelle in optionaler Länderzelle | `invalid-format` — vorher `Country = null` importiert |
+| `#N/A` in Name/Gewicht/Stichtag, boolesche ISIN-Zelle | `invalid-format` |
+| Unberechnete Formel in ISIN-Zelle (xlwt) — Prüfer-Probe | `invalid-format` — vorher erfolgreicher Import mit `Isin = null` |
+| Formel mit **korrektem** gecachtem Text `US0378331005` in ISIN-Zelle | `invalid-format` — zellweise 0 Differenzen zum Original, nur über FORMULA-Recordscan erkennbar |
+| Formel mit korrektem gecachtem Gewicht `5.95402` | `invalid-format` |
+| Positivanker: Golden-Fixture (bereinigt) | weiterhin 1290 Positionen, 105 leere ISIN-/100 leere Länderzellen bleiben legitimes `null` — verifiziert echte Leerzellen (xlrd ctype 0 = `XL_CELL_EMPTY`, keine Records), keine Fehler-/Formelzellen; die Originaldatei enthält nachweislich **0 FORMULA- und 0 BOOLERR-Records** |
+
+### Scan-Detektionsnachweise (Metadatenebene, kompilierte Proben)
+
+| Probe (kompiliert, niemals ausgeführt) | Erkennung |
+|---|---|
+| HTTP-Client hinter cross-file globalem Alias (`global using` in separater Datei) | erkannt als `System.Net`-Referenz — der Alias existiert in den Metadaten nicht mehr |
+| Komponierter Prozessstart (`new Process` + `ProcessStartInfo` + zeichenweise zusammengesetztes Kommando) | erkannt als `System.Diagnostics.Process`-Referenz |
+| WinHTTP-P/Invoke (`DllImport`) | erkannt am Methodenattribut `IsPInvokeImpl` |
+| Reflection-Kette `Type.GetType` + `Activator.CreateInstance` | beide Methodenreferenzen erkannt |
+| Legitime Adapterform (nur Gateway-Interface) | sauber — kein Überrejecting |
