@@ -151,12 +151,19 @@ statt die Pipeline scheitern zu lassen (Integrationsbranches erhalten routinemä
 solche Pushes). Scheitert der Dry-Run selbst (Git-/Authentifizierungs-/Konfigurationsfehler),
 schlägt der Workflow weiterhin hart fehl.
 
-**Bekannte Grenze:** Vor dem ersten stabilen `main`-Release existiert kein stabiles
-Basis-Tag. Das allererste Projekt-Release entsteht deshalb als `1.0.0-rc-projekt.1`
-unabhängig von der Commit-Historie; ab dann inkrementiert die Kette selbsttragend. Das
-erste Projekt-Release muss daher zeitnah nach Einführung der Kette erzeugt werden, bevor
-die staging-Basis über `1.0.0` hinauswächst — danach ist die Kette auch ohne stabile
-Basis in sich konsistent.
+**Basisversion vor dem ersten Stable-Release:** Vor dem ersten stabilen `main`-Release
+existiert kein stabiles Basis-Tag. Das allererste Projekt-Release entsteht deshalb als
+`1.0.0-rc-projekt.1` unabhängig von der Commit-Historie; ab dann inkrementiert die Kette
+selbsttragend. Das ist in dieser Phase exakt: semver-Incremente auf einer
+`X.0.0`-Prerelease-Basis verwerfen nur den Prerelease-Anhang ohne die Basis
+weiterzuzählen, weshalb beide Ketten vor dem ersten Stable-Release ohnehin bei
+Basisversion `1.0.0` verbleiben (gleiches Verhalten wie die bestehende staging-Kette).
+Nach dem ersten stabilen Release verankert das Stable-Tag beide Ketten automatisch auf
+der jeweils korrekten Basisversion. Verifiziert durch echte semantic-release-Dry-Runs
+gegen die Projekt-Historie: Erstrelease `1.0.0-rc-projekt.1`, Folgerelease nach `fix`-
+Commit `1.0.0-rc-projekt.2`, staging-Auflösung mit erreichbarem Projekt-Tag in der
+Historie unverändert `1.0.0-rc.2`, Push ohne release-würdige Commits erzeugt kontrolliert
+kein Release.
 
 ## Maschinelle Clients, geschützte Update-API und MCP (Schritt 3)
 
