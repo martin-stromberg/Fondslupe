@@ -447,7 +447,11 @@ früh; beide Mutationen müssen mit der spezifischen Kettenlängendiagnose kontr
 importierbaren Golden-Datei nur die ersten acht Workbook-Streambytes durch die OLE-Signatur und
 erwartet die spezifische Nested-Container-Diagnose. Der erfolgreiche Golden-Import über denselben
 Adapterpfad ist zugleich der Positivanker dafür, dass der echte HSBC-Workbook-Stream als roher
-BIFF-Stream vollständig lesbar bleibt.
+BIFF-Stream vollständig lesbar bleibt. Zusätzlich beweist
+`HsbcAdapter_PassesOnlyGuardExtractedRawBiffToBinaryReader` die Parsergrenze selbst: Die
+behavioralen Tests allein könnten auch dann grün bleiben, wenn ein späterer Rückbau den toleranten
+OLE-Zweitparser wieder einführt; der Architekturtest verlangt deshalb direkt die Guard-Extraktion,
+den Raw-BIFF-MemoryStream und `CreateBinaryReader` und verbietet den alten Containerpfad.
 
 ## Abweichung 3 (Metadatenscan assemblyweit, generische Argumente, Positivliste)
 

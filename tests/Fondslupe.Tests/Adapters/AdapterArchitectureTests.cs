@@ -53,6 +53,25 @@ public sealed class AdapterArchitectureTests
             + string.Join("; ", violations));
     }
 
+    /// <summary>
+    /// Parser-boundary regression proof for the final OLE hardening: the HSBC adapter must pass
+    /// only the guard-extracted workbook bytes as raw BIFF to ExcelDataReader. The tolerant
+    /// compound-document auto-detection must not receive the untrusted outer container again.
+    /// This source-shape assertion is deliberately direct: all behavioral corruption tests can
+    /// stay green even if a future change accidentally reintroduces the second OLE parse.
+    /// </summary>
+    [Fact]
+    public void HsbcAdapter_PassesOnlyGuardExtractedRawBiffToBinaryReader()
+    {
+        var content = File.ReadAllText(Path.Combine(AdapterDirectory(), "HsbcHoldingsAdapter.cs"));
+
+        Assert.Contains("ExtractValidatedWorkbookStream(body)", content, StringComparison.Ordinal);
+        Assert.Contains("new MemoryStream(workbookBytes", content, StringComparison.Ordinal);
+        Assert.Contains("CreateBinaryReader(stream)", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("CreateReader(stream)", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("new MemoryStream(body", content, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ExactlyOneProductionGatewayFileExists()
     {
