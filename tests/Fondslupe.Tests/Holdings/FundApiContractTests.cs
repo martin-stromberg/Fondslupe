@@ -134,8 +134,17 @@ public sealed class FundApiContractTests
         var reader = host.Clients.CreateClient("reader", [ClientScopes.DataRead]);
         using var http = host.Factory.CreateClient();
 
+        var unauthenticated = await http.GetAsync($"/api/funds/{ValidIsin}/status");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+
         var forbidden = await SendGet(http, withoutScope.Token, $"/api/funds/{ValidIsin}/status");
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        var ipRestricted = host.Clients.CreateClient("ip-restricted", [ClientScopes.DataRead], ["192.0.2.10"]);
+        var ipDenied = await SendGet(http, ipRestricted.Token, $"/api/funds/{ValidIsin}/holdings");
+        Assert.Equal(HttpStatusCode.Forbidden, ipDenied.StatusCode);
+        Assert.Equal("CLIENT_IP_FORBIDDEN", JsonDocument.Parse(await ipDenied.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+        Assert.Equal(0, CountRows(host, "funds"));
 
         var holdings = await SendGet(http, reader.Token, $"/api/funds/{ValidIsin}/holdings");
         var status = await SendGet(http, reader.Token, $"/api/funds/{ValidIsin}/status");
@@ -150,6 +159,7 @@ public sealed class FundApiContractTests
         Assert.Contains(audit, entry => entry is { Surface: "http", Endpoint: "/api/funds/{isin}/holdings", Outcome: "allowed", RequiredScope: "data:read" });
         Assert.Contains(audit, entry => entry is { Surface: "http", Endpoint: "/api/funds/{isin}/status", Outcome: "allowed", RequiredScope: "data:read" });
         Assert.Contains(audit, entry => entry is { Surface: "http", Endpoint: "/api/funds/{isin}/status", Outcome: "denied", Reason: "CLIENT_SCOPE_FORBIDDEN" });
+        Assert.Contains(audit, entry => entry is { Surface: "http", Endpoint: "/api/funds/{isin}/holdings", Outcome: "denied", Reason: "CLIENT_IP_FORBIDDEN" });
         Assert.Contains(audit, entry => entry is { Surface: "http", Endpoint: "/api/funds/{isin}/status", Outcome: "denied", Reason: "CLIENT_REVOKED" });
         Assert.Equal(0, scheduler.Calls);
     }
@@ -237,6 +247,52 @@ public sealed class FundApiContractTests
     }
 
     [Fact]
+    public async Task StaleAndUnsupportedStates_KeepExistingSnapshotFactsHonestWithoutTriggeringRetrieval()
+    {
+        var scheduler = new CountingInitialRetrievalScheduler();
+        var clock = new ControlledTimeProvider(new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero));
+        using var host = CreateHost(scheduler, clock: clock);
+        var provisioned = host.Clients.CreateClient("reader", [ClientScopes.DataRead]);
+        var snapshots = host.Factory.Services.GetRequiredService<HoldingsSnapshotService>();
+        var now = clock.GetUtcNow();
+        var import = new SnapshotImport(
+            ValidIsin,
+            "fixture-issuer",
+            "Fixture Issuer",
+            DateOnly.FromDateTime(now.UtcDateTime),
+            now,
+            "fixture-source",
+            "fixture://issuer/holdings.csv",
+            SnapshotCoverage.Full,
+            [new HoldingPosition("XS0000000001", "Fixture position", "FIX", 100m, "DE", "Equity", "EUR", "Stock")]);
+        Assert.Equal(SnapshotImportOutcome.Accepted, snapshots.ImportSnapshot(import).Outcome);
+        clock.Advance(TimeSpan.FromHours(73));
+        using var http = host.Factory.CreateClient();
+
+        var stale = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/holdings");
+        Assert.Equal(HttpStatusCode.OK, stale.StatusCode);
+        var staleJson = JsonDocument.Parse(await stale.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("stale", staleJson.GetProperty("state").GetString());
+        Assert.Equal("valid-snapshot-stale", staleJson.GetProperty("reasonCode").GetString());
+        Assert.True(staleJson.GetProperty("holdingsAvailable").GetBoolean());
+        Assert.Equal("fixture-source", staleJson.GetProperty("snapshot").GetProperty("sourceKey").GetString());
+        Assert.Equal(JsonValueKind.Array, staleJson.GetProperty("positions").ValueKind);
+
+        snapshots.MarkFundUnsupported(ValidIsin, "fixture unsupported");
+        var unsupported = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+        Assert.Equal(HttpStatusCode.OK, unsupported.StatusCode);
+        var unsupportedJson = JsonDocument.Parse(await unsupported.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("unsupported", unsupportedJson.GetProperty("state").GetString());
+        Assert.Equal("unsupported", unsupportedJson.GetProperty("reasonCode").GetString());
+        Assert.Equal("fixture unsupported", unsupportedJson.GetProperty("message").GetString());
+        Assert.True(unsupportedJson.GetProperty("holdingsAvailable").GetBoolean());
+        Assert.Equal("fixture-source", unsupportedJson.GetProperty("latestSnapshot").GetProperty("sourceKey").GetString());
+        Assert.False(unsupportedJson.GetProperty("retrieval").GetProperty("issuerRequestTriggered").GetBoolean());
+        Assert.False(unsupportedJson.GetProperty("retrieval").GetProperty("backgroundJobQueued").GetBoolean());
+        Assert.Equal(0, scheduler.Calls);
+    }
+
+    [Fact]
     public async Task PersistenceFailure_ReturnsControlledUnavailableErrorInsteadOfFakePendingState()
     {
         var scheduler = new CountingInitialRetrievalScheduler();
@@ -255,7 +311,10 @@ public sealed class FundApiContractTests
         Assert.Equal(0, scheduler.Calls);
     }
 
-    private static UpdateApiTestHost CreateHost(CountingInitialRetrievalScheduler scheduler, string? dataDirectory = null)
+    private static UpdateApiTestHost CreateHost(
+        CountingInitialRetrievalScheduler scheduler,
+        string? dataDirectory = null,
+        ControlledTimeProvider? clock = null)
     {
         var additionalConfiguration = dataDirectory is null
             ? null
@@ -266,6 +325,11 @@ public sealed class FundApiContractTests
             {
                 services.RemoveAll<IFundInitialRetrievalScheduler>();
                 services.AddSingleton<IFundInitialRetrievalScheduler>(scheduler);
+                if (clock is not null)
+                {
+                    services.RemoveAll<TimeProvider>();
+                    services.AddSingleton<TimeProvider>(clock);
+                }
             });
     }
 

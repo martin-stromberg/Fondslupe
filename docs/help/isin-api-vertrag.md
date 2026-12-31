@@ -66,7 +66,9 @@ Syntaktisch wird das Zwölf-Zeichen-Format und die Luhn-Prüfziffer geprüft.
   "isin": "IE00B4X9L533",
   "state": "pending",
   "reasonCode": "registered-no-retrieval-pipeline",
+  "message": "The ISIN is registered as desired. No issuer retrieval pipeline has run in this contract milestone, so no holdings data exists yet.",
   "registered": true,
+  "evaluatedAtUtc": "2026-12-31T12:00:00+00:00",
   "retrieval": {
     "issuerRequestTriggered": false,
     "backgroundJobQueued": false,
@@ -78,9 +80,6 @@ Syntaktisch wird das Zwölf-Zeichen-Format und die Luhn-Prüfziffer geprüft.
   "positions": null
 }
 ```
-
-Das Beispiel lässt nicht fachliche Felder zur besseren Lesbarkeit weg; maßgeblich sind die tatsächlich
-gelieferten JSON-Eigenschaften der implementierten Antwort.
 
 ### Bedeutung von `positions: null`
 
