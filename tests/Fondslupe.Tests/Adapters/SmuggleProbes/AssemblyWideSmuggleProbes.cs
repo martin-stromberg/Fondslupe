@@ -110,3 +110,14 @@ internal sealed class AssemblyWideTypeCarrierAttribute : System.Attribute
 internal static class AssemblyWideAttributeTypeProbe
 {
 }
+
+/// <summary>
+/// Owner-decided final probe: framework-mediated HTTP egress without any System.Net metadata.
+/// The type is never executed; its compiled metadata proves that the adapter positive list rejects
+/// XmlUrlResolver even though the forbidden-surface scan sees no network namespace here.
+/// </summary>
+internal static class XmlFacadeEgressHelperProbe
+{
+    public static object? Fetch(System.Uri uri)
+        => new System.Xml.XmlUrlResolver().GetEntity(uri, null, typeof(System.IO.Stream));
+}

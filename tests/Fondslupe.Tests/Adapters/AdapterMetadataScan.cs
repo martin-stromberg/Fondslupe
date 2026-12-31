@@ -52,6 +52,144 @@ internal static class AdapterMetadataScan
         "Fondslupe.Web.Updating.UpdateOrchestrationService",
     };
 
+    /// <summary>One deliberately reviewed external API type in the adapter positive inventory.</summary>
+    private sealed record PositiveTypeSurface(string FullName, string Reason, bool MemberControlled = false);
+
+    // Owner-decided default-deny inventory for adapter-reachable code. Every entry is a reviewed
+    // type surface; entries marked member-controlled additionally admit only the explicitly named
+    // members below. The comments are the review rationale, not decorative documentation. Deliberately
+    // absent: System.Xml*, System.Net*, configuration/environment/file-path/process/serialization
+    // types and every other framework facade that is unnecessary for parsing the verified workbook.
+    private static readonly PositiveTypeSurface[] PositiveExternalTypes =
+    {
+        new("System.Void", "method-return metadata required by compiled constructors and void methods"),
+        new("System.Object", "CLR object root required by every compiled type"),
+        new("System.String", "immutable textual source and normalized model data"),
+        new("System.Char", "character-wise ISIN and binary/text validation"),
+        new("System.Boolean", "primitive control-flow and result value"),
+        new("System.Byte", "raw workbook bytes"),
+        new("System.UInt16", "unsigned BIFF/OLE record fields"),
+        new("System.Int32", "primitive indexes, counts and status codes"),
+        new("System.UInt32", "unsigned OLE sector/FAT fields"),
+        new("System.Int64", "bounded stream sizes and byte counts"),
+        new("System.UInt64", "unsigned 64-bit CFB size evidence"),
+        new("System.Double", "Excel serial dates and numeric weighting cells"),
+        new("System.Decimal", "normalized position weight precision"),
+        new("System.DateTime", "Excel OA-date materialization before normalization"),
+        new("System.DateTimeOffset", "retrieval timestamp in the normalized snapshot"),
+        new("System.DateOnly", "issuer reference date in the normalized snapshot"),
+        new("System.Array", "array utilities for bounded binary parsing", MemberControlled: true),
+        new("System.Type", "compile-time typeof/token identity used by records and diagnostics; reflection methods remain separately forbidden", MemberControlled: true),
+        new("System.ValueType", "base type of primitive values"),
+        new("System.Exception", "controlled exception base surface"),
+        new("System.ArgumentException", "validated value failure in immutable model helpers"),
+        new("System.ArgumentNullException", "null guards at adapter boundaries"),
+        new("System.InvalidOperationException", "controlled invalid-state failure"),
+        new("System.OperationCanceledException", "cooperative cancellation propagation"),
+        new("System.StringComparison", "explicit ordinal comparison policy"),
+        new("System.Uri", "passive URL value handed to the egress gateway; no resolution or download capability", MemberControlled: true),
+        new("System.Convert", "hex rendering of the already-computed response hash", MemberControlled: true),
+        new("System.MemoryExtensions", "span-based binary comparisons without unsafe reinterpretation"),
+        new("System.TimeProvider", "testable clock abstraction", MemberControlled: true),
+        new("System.IDisposable", "deterministic disposal of in-memory parsing resources"),
+        new("System.IEquatable`1", "compiler-generated record equality contract"),
+        new("System.Collections.Generic.List`1", "bounded in-memory positions and sector lists"),
+        new("System.Collections.Generic.HashSet`1", "cycle and duplicate detection in bounded OLE tables"),
+        new("System.Collections.Generic.IEnumerable`1", "LINQ/enumeration abstraction"),
+        new("System.Collections.Generic.IEnumerator`1", "enumeration implementation surface"),
+        new("System.Collections.Generic.IReadOnlyList`1", "immutable adapter result position collection"),
+        new("System.Collections.Generic.EqualityComparer`1", "compiler-generated record equality implementation"),
+        new("System.Collections.IEnumerator", "non-generic enumerator interface surface"),
+        new("System.Linq.Enumerable", "local in-memory LINQ over already materialized parsing data"),
+        new("System.IO.Stream", "in-memory workbook stream abstraction only; adapter code never opens files or sockets"),
+        new("System.IO.MemoryStream", "bounded in-memory byte assembly for OLE chain decoding", MemberControlled: true),
+        new("System.Buffers.Binary.BinaryPrimitives", "explicit little-endian OLE/BIFF integer decoding", MemberControlled: true),
+        new("System.Text.Encoding", "legacy workbook text decoding after explicit provider registration", MemberControlled: true),
+        new("System.Text.StringBuilder", "efficient local diagnostic/text assembly"),
+        new("System.Text.CodePagesEncodingProvider", "registered legacy Excel code-page provider", MemberControlled: true),
+        new("System.Globalization.CultureInfo", "invariant formatting/parsing culture", MemberControlled: true),
+        new("System.Security.Cryptography.SHA256", "content hash of the gateway-delivered bytes", MemberControlled: true),
+        new("System.Threading.CancellationToken", "cooperative cancellation passed through the gateway call"),
+        new("System.Threading.Tasks.Task`1", "asynchronous adapter SPI result surface"),
+        new("System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1", "compiler-generated async state-machine infrastructure"),
+        new("System.Runtime.CompilerServices.IAsyncStateMachine", "compiler-generated async state-machine infrastructure"),
+        new("System.Runtime.CompilerServices.TaskAwaiter`1", "compiler-generated await infrastructure"),
+        new("System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1", "compiler-generated ConfigureAwait infrastructure"),
+        new("System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1/ConfiguredTaskAwaiter", "compiler-generated ConfigureAwait infrastructure"),
+        new("System.Runtime.CompilerServices.CompilerGeneratedAttribute", "compiler-generated closure/state-machine metadata"),
+        new("System.Runtime.CompilerServices.NullableAttribute", "nullable annotation metadata"),
+        new("System.Runtime.CompilerServices.NullableContextAttribute", "nullable annotation metadata"),
+        new("System.Runtime.CompilerServices.IsExternalInit", "compiler modreq marker for init-only record/model properties"),
+        new("System.Diagnostics.DebuggerHiddenAttribute", "compiler debugging metadata"),
+        new("System.Diagnostics.DebuggerBrowsableAttribute", "compiler-generated backing-field debugging annotation"),
+        new("System.Diagnostics.DebuggerBrowsableState", "compiler-generated backing-field debugging annotation value"),
+        new("System.Data.IDataReader", "passive tabular reader interface inherited by ExcelDataReader"),
+        new("System.Data.IDataRecord", "passive row-value reader interface inherited by ExcelDataReader"),
+        new("ExcelDataReader.IExcelDataReader", "reviewed workbook reader API surface"),
+        new("ExcelDataReader.ExcelReaderFactory", "single reviewed factory entry point for the prevalidated in-memory BIFF stream", MemberControlled: true),
+        new("ExcelDataReader.ExcelReaderConfiguration", "passive optional-configuration type present in the reviewed factory signature"),
+        new("ExcelDataReader.CellError", "error-cell evidence surfaced by the reader; never interpreted as data"),
+        new("System.Func`2", "compiler-generated local lambda delegates over in-memory data"),
+        new("System.IFormatProvider", "invariant-culture formatting interface"),
+        new("System.IntPtr", "compiler delegate-construction metadata for cached local lambdas; native loading remains separately forbidden"),
+        new("System.Linq.IOrderedEnumerable`1", "ordered in-memory LINQ result surface"),
+        new("System.Nullable`1", "optional value metadata in parsing/control-flow signatures"),
+        new("System.ParamArrayAttribute", "metadata of framework params-parameter signatures"),
+        new("System.ReadOnlySpan`1", "read-only span decoding surface"),
+        new("System.Span`1", "mutable span decoding surface over caller-owned in-memory arrays"),
+        new("System.Reflection.MemberInfo", "passive base surface behind Type.Name diagnostics; member lookup/invocation remains separately forbidden", MemberControlled: true),
+        new("System.Runtime.CompilerServices.AsyncStateMachineAttribute", "compiler async metadata"),
+        new("System.Runtime.CompilerServices.DefaultInterpolatedStringHandler", "compiler-generated bounded diagnostic string interpolation"),
+        new("System.Runtime.CompilerServices.RuntimeHelpers", "compiler-generated static array initialization", MemberControlled: true),
+        new("System.RuntimeFieldHandle", "compiler ldtoken metadata for static bytes and typeof surface"),
+        new("System.RuntimeTypeHandle", "compiler typeof metadata surface"),
+        new("System.Text.EncodingProvider", "abstract return type of the reviewed code-page provider singleton"),
+        new("System.Collections.Generic.List`1/Enumerator", "compiler foreach enumerator struct over in-memory lists"),
+        new("System.Diagnostics.DebuggerStepThroughAttribute", "compiler debugging metadata"),
+        // Production-contract entries are internal when the production assembly itself is scanned.
+        // They are listed here so compiled single-type probes in the test assembly can use the same
+        // gateway-only adapter shape without treating the test/producer assembly boundary as a loophole.
+        new("Fondslupe.Web.Adapters.IIssuerEgressGateway", "gateway-only egress contract boundary"),
+        new("Fondslupe.Web.Adapters.IssuerEgressResponse", "passive gateway response value"),
+    };
+
+    private static readonly HashSet<string> PositiveExternalTypeNames = new(
+        PositiveExternalTypes.Select(surface => surface.FullName),
+        StringComparer.Ordinal);
+
+    internal static IReadOnlyList<string> PositiveExternalInventoryNames
+        => PositiveExternalTypes.Select(surface => surface.FullName).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+
+    internal static IReadOnlyList<string> MemberControlledPositiveTypeNames
+        => PositiveExternalTypes.Where(surface => surface.MemberControlled).Select(surface => surface.FullName).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+
+    internal static IReadOnlyList<string> PositiveControlledMemberTypeNames
+        => PositiveControlledMembers.Keys.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+
+    private static readonly IReadOnlyDictionary<string, HashSet<string>> PositiveControlledMembers =
+        new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+        {
+            ["System.Array"] = new(StringComparer.Ordinal) { "Empty", "Resize" },
+            ["System.Type"] = new(StringComparer.Ordinal) { "GetTypeFromHandle", "op_Equality", "op_Inequality" },
+            ["System.Reflection.MemberInfo"] = new(StringComparer.Ordinal) { "get_Name" },
+            ["System.Uri"] = new(StringComparer.Ordinal) { ".ctor", "get_AbsoluteUri" },
+            ["System.Convert"] = new(StringComparer.Ordinal) { "ToHexString" },
+            ["System.TimeProvider"] = new(StringComparer.Ordinal) { ".ctor", "GetUtcNow" },
+            ["System.IO.MemoryStream"] = new(StringComparer.Ordinal) { ".ctor", "Write", "ToArray", "get_Length" },
+            ["System.Buffers.Binary.BinaryPrimitives"] = new(StringComparer.Ordinal)
+            {
+                "ReadUInt16LittleEndian",
+                "ReadUInt32LittleEndian",
+                "ReadUInt64LittleEndian",
+            },
+            ["System.Text.Encoding"] = new(StringComparer.Ordinal) { "RegisterProvider", "get_Unicode", "GetString" },
+            ["System.Text.CodePagesEncodingProvider"] = new(StringComparer.Ordinal) { "get_Instance" },
+            ["System.Globalization.CultureInfo"] = new(StringComparer.Ordinal) { "get_InvariantCulture" },
+            ["System.Security.Cryptography.SHA256"] = new(StringComparer.Ordinal) { "HashData" },
+            ["System.Runtime.CompilerServices.RuntimeHelpers"] = new(StringComparer.Ordinal) { "InitializeArray", "EnsureSufficientExecutionStack" },
+            ["ExcelDataReader.ExcelReaderFactory"] = new(StringComparer.Ordinal) { "CreateBinaryReader" },
+        };
+
     private enum ScanMode
     {
         AdapterStrict,
@@ -59,9 +197,14 @@ internal static class AdapterMetadataScan
     }
 
     /// <summary>
-    /// Scans one compiled assembly for adapter-scope egress violations. Every type inside
-    /// <paramref name="adapterNamespacePrefix"/> except the explicitly sanctioned types must not
-    /// reference network, process, dynamic-loading or native-interop surface at all.
+    /// Scans one compiled assembly with the owner-decided default-deny adapter boundary. The roots
+    /// are the concrete implementations of the adapter SPI in <paramref name="adapterNamespacePrefix"/>;
+    /// from there every production-assembly type reachable through any metadata reference is part of
+    /// the transitive hull, including compiler-generated closures and state machines and helper types
+    /// outside the adapter namespace. Every external framework/library reference in that hull must be
+    /// in the curated positive inventory; everything else is forbidden even when it carries no
+    /// System.Net metadata (the XmlUrlResolver lesson). The gateway implementation is deliberately
+    /// outside this hull because adapters reference only its interface.
     /// </summary>
     public static IReadOnlyList<string> FindAdapterViolations(
         string assemblyPath,
@@ -70,16 +213,19 @@ internal static class AdapterMetadataScan
     {
         using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
         var violations = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var type in EnumerateAllTypes(assembly.MainModule.Types))
+        var adapterSpiName = adapterNamespacePrefix + ".IIssuerHoldingsAdapter";
+        var ownTypes = EnumerateAllTypes(assembly.MainModule.Types).ToDictionary(type => type.FullName, StringComparer.Ordinal);
+        var roots = ownTypes.Values
+            .Where(type => !type.IsInterface && ImplementsInterfaceTransitively(type, adapterSpiName, assembly.MainModule, ownTypes))
+            .ToArray();
+        if (roots.Length == 0)
         {
-            // Nested types (lambdas, closures, state machines) carry the declaring type's full
-            // name as prefix plus '/', so the namespace-prefix match automatically covers every
-            // compiler-generated helper type of an adapter as well.
-            if (!type.FullName.StartsWith(adapterNamespacePrefix, StringComparison.Ordinal))
-            {
-                continue;
-            }
+            violations.Add($"No concrete implementation of adapter SPI {adapterSpiName} was found; a vacuous positive scan proves nothing.");
+            return violations.ToArray();
+        }
 
+        foreach (var type in BuildTransitiveHull(assembly.MainModule, roots))
+        {
             if (IsSanctioned(type, sanctionedTypeFullNames))
             {
                 continue;
@@ -148,13 +294,417 @@ internal static class AdapterMetadataScan
         return violations;
     }
 
-    /// <summary>Detects whether one compiled type carries any forbidden reference. Regression-probe entry point.</summary>
+    /// <summary>Detects whether one compiled probe type and its transitive own-assembly hull violate the strict adapter boundary.</summary>
     public static IReadOnlyList<string> ScanSingleType(string assemblyPath, string typeFullName, params string[] sanctionedTypeFullNames)
     {
         using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
         var type = EnumerateAllTypes(assembly.MainModule.Types).FirstOrDefault(candidate => candidate.FullName == typeFullName);
         Assert.NotNull(type);
-        return ScanType(type, sanctionedTypeFullNames, ScanMode.AdapterStrict).ToArray();
+        return BuildTransitiveHull(assembly.MainModule, new[] { type })
+            .Where(candidate => !IsSanctioned(candidate, sanctionedTypeFullNames))
+            .SelectMany(candidate => ScanType(candidate, sanctionedTypeFullNames, ScanMode.AdapterStrict)
+                .Select(violation => $"{candidate.FullName}: {violation}"))
+            .ToArray();
+    }
+
+    /// <summary>Inventories the distinct external type references of the production adapter hull.</summary>
+    public static IReadOnlyList<string> InventoryAdapterExternalTypes(string assemblyPath, string adapterNamespacePrefix)
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        var adapterSpiName = adapterNamespacePrefix + ".IIssuerHoldingsAdapter";
+        var ownTypes = EnumerateAllTypes(assembly.MainModule.Types).ToDictionary(type => type.FullName, StringComparer.Ordinal);
+        var roots = ownTypes.Values
+            .Where(type => !type.IsInterface && ImplementsInterfaceTransitively(type, adapterSpiName, assembly.MainModule, ownTypes));
+        return InventoryExternalTypes(assembly.MainModule, BuildTransitiveHull(assembly.MainModule, roots));
+    }
+
+    /// <summary>Inventories the distinct external type references of one probe type's transitive hull.</summary>
+    public static IReadOnlyList<string> InventorySingleTypeExternalTypes(string assemblyPath, string typeFullName)
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        var type = EnumerateAllTypes(assembly.MainModule.Types).First(candidate => candidate.FullName == typeFullName);
+        return InventoryExternalTypes(assembly.MainModule, BuildTransitiveHull(assembly.MainModule, new[] { type }));
+    }
+
+    private static IReadOnlyList<string> InventoryExternalTypes(ModuleDefinition module, IEnumerable<TypeDefinition> hull)
+    {
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var type in hull)
+        {
+            foreach (var reference in EnumerateTypeReferences(type))
+            {
+                foreach (var part in ExpandTypeReference(reference))
+                {
+                    if (part is not TypeSpecification and not GenericParameter && !IsOwnAssemblyReference(part, module))
+                    {
+                        names.Add(part.GetElementType().FullName);
+                    }
+                }
+            }
+        }
+
+        return names.ToArray();
+    }
+
+    /// <summary>
+    /// Determines SPI implementation through the complete own-assembly inheritance/interface chain.
+    /// Metadata records only directly declared interfaces on a type; a derived interface or an
+    /// intermediate adapter base class must therefore not make a concrete adapter invisible to the
+    /// root selection.
+    /// </summary>
+    private static bool ImplementsInterfaceTransitively(
+        TypeDefinition type,
+        string interfaceFullName,
+        ModuleDefinition module,
+        IReadOnlyDictionary<string, TypeDefinition> ownTypes)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+
+        bool Visit(TypeDefinition candidate)
+        {
+            if (!visited.Add(candidate.FullName))
+            {
+                return false;
+            }
+
+            foreach (var implemented in candidate.Interfaces)
+            {
+                if (implemented.InterfaceType.FullName == interfaceFullName)
+                {
+                    return true;
+                }
+
+                if (ResolveOwnType(implemented.InterfaceType, module, ownTypes) is { } ownInterface
+                    && Visit(ownInterface))
+                {
+                    return true;
+                }
+            }
+
+            return candidate.BaseType is not null
+                && ResolveOwnType(candidate.BaseType, module, ownTypes) is { } ownBaseType
+                && Visit(ownBaseType);
+        }
+
+        return Visit(type);
+    }
+
+    /// <summary>
+    /// Builds the transitive own-assembly hull from the adapter roots. The traversal deliberately
+    /// follows the same broad metadata surface as the scanner itself: signatures, fields,
+    /// attributes, generic arguments, local variables and IL operands. Interfaces and value-only
+    /// production contracts are included because their external signatures are part of the adapter
+    /// surface; the concrete gateway is not included because no adapter-reachable metadata edge
+    /// points to it. Nested types of a reached type are included unconditionally so compiler-generated
+    /// closures/state machines cannot depend on whether their construction happens to remain visible
+    /// in one particular IL shape.
+    /// </summary>
+    private static IReadOnlyList<TypeDefinition> BuildTransitiveHull(ModuleDefinition module, IEnumerable<TypeDefinition> roots)
+    {
+        var ownTypes = EnumerateAllTypes(module.Types).ToDictionary(type => type.FullName, StringComparer.Ordinal);
+        var hull = new Dictionary<string, TypeDefinition>(StringComparer.Ordinal);
+        var queue = new Queue<TypeDefinition>();
+
+        void Enqueue(TypeDefinition type)
+        {
+            if (hull.TryAdd(type.FullName, type))
+            {
+                queue.Enqueue(type);
+            }
+        }
+
+        foreach (var root in roots)
+        {
+            Enqueue(root);
+        }
+
+        while (queue.Count > 0)
+        {
+            var type = queue.Dequeue();
+            foreach (var nested in type.NestedTypes)
+            {
+                Enqueue(nested);
+            }
+
+            foreach (var reference in EnumerateTypeReferences(type))
+            {
+                foreach (var part in ExpandTypeReference(reference))
+                {
+                    if (ResolveOwnType(part, module, ownTypes) is { } ownType)
+                    {
+                        Enqueue(ownType);
+                    }
+                }
+            }
+        }
+
+        return hull.Values.ToArray();
+    }
+
+    private static TypeDefinition? ResolveOwnType(
+        TypeReference reference,
+        ModuleDefinition module,
+        IReadOnlyDictionary<string, TypeDefinition> ownTypes)
+    {
+        if (reference is TypeSpecification or GenericParameter)
+        {
+            return null;
+        }
+
+        var scopeName = reference.Scope switch
+        {
+            AssemblyNameReference assemblyName => assemblyName.Name,
+            ModuleDefinition moduleDefinition => moduleDefinition.Assembly.Name.Name,
+            _ => reference.Module == module ? module.Assembly.Name.Name : null,
+        };
+        if (scopeName != module.Assembly.Name.Name)
+        {
+            return null;
+        }
+
+        return ownTypes.TryGetValue(reference.FullName, out var type) ? type : null;
+    }
+
+    /// <summary>
+    /// Enumerates metadata references for reachability. This intentionally mirrors the scan surface;
+    /// a reference that is security-relevant enough to scan is also security-relevant enough to make
+    /// an own type part of the adapter hull.
+    /// </summary>
+    private static IEnumerable<TypeReference> EnumerateTypeReferences(TypeDefinition type)
+    {
+        static IEnumerable<TypeReference> MethodReferences(MethodReference methodReference)
+        {
+            yield return methodReference.DeclaringType;
+            yield return methodReference.ReturnType;
+            foreach (var parameter in methodReference.Parameters)
+            {
+                yield return parameter.ParameterType;
+            }
+
+            if (methodReference is GenericInstanceMethod genericInstance)
+            {
+                foreach (var argument in genericInstance.GenericArguments)
+                {
+                    yield return argument;
+                }
+            }
+
+            foreach (var genericParameter in methodReference.GenericParameters)
+            {
+                yield return genericParameter;
+            }
+        }
+
+        static IEnumerable<TypeReference> AttributeArgumentReferences(CustomAttributeArgument argument)
+        {
+            yield return argument.Type;
+            switch (argument.Value)
+            {
+                case TypeReference typeReference:
+                    yield return typeReference;
+                    break;
+                case CustomAttributeArgument nestedArgument:
+                    foreach (var nested in AttributeArgumentReferences(nestedArgument))
+                    {
+                        yield return nested;
+                    }
+
+                    break;
+                case CustomAttributeArgument[] arrayArguments:
+                    foreach (var arrayArgument in arrayArguments)
+                    {
+                        foreach (var nested in AttributeArgumentReferences(arrayArgument))
+                        {
+                            yield return nested;
+                        }
+                    }
+
+                    break;
+            }
+        }
+
+        static IEnumerable<TypeReference> AttributeReferences(ICustomAttributeProvider provider)
+        {
+            if (!provider.HasCustomAttributes)
+            {
+                yield break;
+            }
+
+            foreach (var attribute in provider.CustomAttributes)
+            {
+                yield return attribute.AttributeType;
+                foreach (var reference in MethodReferences(attribute.Constructor))
+                {
+                    yield return reference;
+                }
+
+                foreach (var argument in attribute.ConstructorArguments)
+                {
+                    foreach (var reference in AttributeArgumentReferences(argument))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                foreach (var namedArgument in attribute.Properties.Concat(attribute.Fields))
+                {
+                    foreach (var reference in AttributeArgumentReferences(namedArgument.Argument))
+                    {
+                        yield return reference;
+                    }
+                }
+            }
+        }
+
+        if (type.BaseType is not null)
+        {
+            yield return type.BaseType;
+        }
+
+        foreach (var reference in AttributeReferences(type))
+        {
+            yield return reference;
+        }
+
+        foreach (var implemented in type.Interfaces)
+        {
+            yield return implemented.InterfaceType;
+            foreach (var reference in AttributeReferences(implemented))
+            {
+                yield return reference;
+            }
+        }
+
+        foreach (var genericParameter in type.GenericParameters)
+        {
+            foreach (var constraint in genericParameter.Constraints)
+            {
+                yield return constraint.ConstraintType;
+                foreach (var reference in AttributeReferences(constraint))
+                {
+                    yield return reference;
+                }
+            }
+
+            foreach (var reference in AttributeReferences(genericParameter))
+            {
+                yield return reference;
+            }
+        }
+
+        foreach (var property in type.Properties)
+        {
+            yield return property.PropertyType;
+            foreach (var reference in AttributeReferences(property))
+            {
+                yield return reference;
+            }
+        }
+
+        foreach (var eventDefinition in type.Events)
+        {
+            yield return eventDefinition.EventType;
+            foreach (var reference in AttributeReferences(eventDefinition))
+            {
+                yield return reference;
+            }
+        }
+
+        foreach (var field in type.Fields)
+        {
+            yield return field.FieldType;
+            foreach (var reference in AttributeReferences(field))
+            {
+                yield return reference;
+            }
+        }
+
+        foreach (var method in type.Methods)
+        {
+            foreach (var reference in AttributeReferences(method))
+            {
+                yield return reference;
+            }
+
+            yield return method.ReturnType;
+            foreach (var reference in AttributeReferences(method.MethodReturnType))
+            {
+                yield return reference;
+            }
+
+            foreach (var genericParameter in method.GenericParameters)
+            {
+                foreach (var constraint in genericParameter.Constraints)
+                {
+                    yield return constraint.ConstraintType;
+                    foreach (var reference in AttributeReferences(constraint))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                foreach (var reference in AttributeReferences(genericParameter))
+                {
+                    yield return reference;
+                }
+            }
+
+            foreach (var parameter in method.Parameters)
+            {
+                yield return parameter.ParameterType;
+                foreach (var reference in AttributeReferences(parameter))
+                {
+                    yield return reference;
+                }
+            }
+
+            foreach (var overrideReference in method.Overrides)
+            {
+                foreach (var reference in MethodReferences(overrideReference))
+                {
+                    yield return reference;
+                }
+            }
+
+            if (!method.HasBody)
+            {
+                continue;
+            }
+
+            foreach (var variable in method.Body.Variables)
+            {
+                yield return variable.VariableType;
+            }
+
+            foreach (var exceptionHandler in method.Body.ExceptionHandlers)
+            {
+                if (exceptionHandler.CatchType is not null)
+                {
+                    yield return exceptionHandler.CatchType;
+                }
+            }
+
+            foreach (var instruction in method.Body.Instructions)
+            {
+                switch (instruction.Operand)
+                {
+                    case MethodReference methodReference:
+                        foreach (var reference in MethodReferences(methodReference))
+                        {
+                            yield return reference;
+                        }
+
+                        break;
+                    case FieldReference fieldReference:
+                        yield return fieldReference.DeclaringType;
+                        yield return fieldReference.FieldType;
+                        break;
+                    case TypeReference typeReference:
+                        yield return typeReference;
+                        break;
+                }
+            }
+        }
     }
 
     private static bool IsSanctioned(TypeDefinition type, IReadOnlyCollection<string> sanctionedTypeFullNames)
@@ -190,6 +740,12 @@ internal static class AdapterMetadataScan
                 {
                     violations.Add($"{surface}: {description}");
                 }
+
+                if (mode == ScanMode.AdapterStrict
+                    && DescribeNonPositiveAdapterReference(part, type.Module) is { } nonPositive)
+                {
+                    violations.Add($"{surface}: {nonPositive}");
+                }
             }
         }
 
@@ -220,12 +776,23 @@ internal static class AdapterMetadataScan
             {
                 violations.Add($"{surface}: {forbiddenMethod}");
             }
+
+            if (mode == ScanMode.AdapterStrict
+                && DescribeNonPositiveControlledMember(methodReference, type.Module) is { } nonPositiveMember)
+            {
+                violations.Add($"{surface}: {nonPositiveMember}");
+            }
         }
 
         void CheckFieldReference(FieldReference fieldReference, string surface)
         {
             Check(fieldReference.DeclaringType, surface);
             Check(fieldReference.FieldType, surface);
+            if (mode == ScanMode.AdapterStrict
+                && DescribeNonPositiveControlledMember(fieldReference, type.Module) is { } nonPositiveMember)
+            {
+                violations.Add($"{surface}: {nonPositiveMember}");
+            }
         }
 
         void CheckCustomAttributeArgument(CustomAttributeArgument argument, string surface)
@@ -282,12 +849,17 @@ internal static class AdapterMetadataScan
         foreach (var implemented in type.Interfaces)
         {
             Check(implemented.InterfaceType, "implemented interface");
+            CheckCustomAttributes(implemented, "implemented interface attribute");
         }
 
         foreach (var genericParameter in type.GenericParameters)
         {
             Check(genericParameter, "generic type parameter/constraint");
             CheckCustomAttributes(genericParameter, "generic type parameter attribute");
+            foreach (var constraint in genericParameter.Constraints)
+            {
+                CheckCustomAttributes(constraint, "generic type constraint attribute");
+            }
         }
 
         foreach (var property in type.Properties)
@@ -322,12 +894,21 @@ internal static class AdapterMetadataScan
             {
                 Check(genericParameter, $"method '{method.Name}' generic parameter/constraint");
                 CheckCustomAttributes(genericParameter, $"method '{method.Name}' generic parameter attribute");
+                foreach (var constraint in genericParameter.Constraints)
+                {
+                    CheckCustomAttributes(constraint, $"method '{method.Name}' generic constraint attribute");
+                }
             }
 
             foreach (var parameter in method.Parameters)
             {
                 Check(parameter.ParameterType, $"method '{method.Name}' parameter");
                 CheckCustomAttributes(parameter, $"method '{method.Name}' parameter attribute");
+            }
+
+            foreach (var overrideReference in method.Overrides)
+            {
+                CheckMethodReference(overrideReference, $"method '{method.Name}' explicit override");
             }
 
             if (!method.HasBody)
@@ -402,6 +983,38 @@ internal static class AdapterMetadataScan
             yield break;
         }
 
+        if (reference is RequiredModifierType requiredModifier)
+        {
+            foreach (var nested in ExpandTypeReference(requiredModifier.ModifierType, visited))
+            {
+                yield return nested;
+            }
+        }
+
+        if (reference is OptionalModifierType optionalModifier)
+        {
+            foreach (var nested in ExpandTypeReference(optionalModifier.ModifierType, visited))
+            {
+                yield return nested;
+            }
+        }
+
+        if (reference is FunctionPointerType functionPointer)
+        {
+            foreach (var nested in ExpandTypeReference(functionPointer.ReturnType, visited))
+            {
+                yield return nested;
+            }
+
+            foreach (var parameter in functionPointer.Parameters)
+            {
+                foreach (var nested in ExpandTypeReference(parameter.ParameterType, visited))
+                {
+                    yield return nested;
+                }
+            }
+        }
+
         if (reference is TypeSpecification specification)
         {
             foreach (var nested in ExpandTypeReference(specification.ElementType, visited))
@@ -422,6 +1035,61 @@ internal static class AdapterMetadataScan
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Default-deny classification of one external type reference. Type specifications are skipped
+    /// because <see cref="ExpandTypeReference(TypeReference)"/> independently yields their element
+    /// type and every generic argument; validating the wrapper as well would only duplicate findings.
+    /// Own-assembly references are not positive-list entries: they are either part of the transitive
+    /// hull and scanned themselves, or absent from it and therefore unreachable from adapter roots.
+    /// </summary>
+    private static string? DescribeNonPositiveAdapterReference(TypeReference reference, ModuleDefinition module)
+    {
+        if (reference is TypeSpecification or GenericParameter || IsOwnAssemblyReference(reference, module))
+        {
+            return null;
+        }
+
+        var element = reference.GetElementType();
+        var typeName = element.FullName;
+        return PositiveExternalTypeNames.Contains(typeName)
+            ? null
+            : $"non-positive-list external reference '{typeName}' — adapter-reachable code is default-deny and every framework/library type must be explicitly reviewed";
+    }
+
+    private static bool IsOwnAssemblyReference(TypeReference reference, ModuleDefinition module)
+    {
+        if (reference is TypeDefinition definition && definition.Module == module)
+        {
+            return true;
+        }
+
+        return reference.Scope switch
+        {
+            ModuleDefinition scopeModule => scopeModule == module,
+            AssemblyNameReference assemblyName => assemblyName.Name == module.Assembly.Name.Name,
+            _ => false,
+        };
+    }
+
+    private static string? DescribeNonPositiveControlledMember(MemberReference member, ModuleDefinition module)
+    {
+        var declaringType = member.DeclaringType?.GetElementType();
+        if (declaringType is null || IsOwnAssemblyReference(declaringType, module))
+        {
+            return null;
+        }
+
+        var typeName = declaringType.FullName;
+        if (!PositiveControlledMembers.TryGetValue(typeName, out var allowedMembers))
+        {
+            return null;
+        }
+
+        return allowedMembers.Contains(member.Name)
+            ? null
+            : $"non-positive-list member '{typeName}.{member.Name}' — this type is member-controlled and only the curated member subset may be used";
     }
 
     private static string? DescribeForbiddenAdapterReference(TypeReference reference, string[] sanctionedTypeFullNames)

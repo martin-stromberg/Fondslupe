@@ -654,3 +654,147 @@ CFB-Größenbindung statt UInt32-Truncation und capability-orientierte Reflectio
 statt bloßer Netzwerktyp-Denylist. Die exakten Prüferproben sind hashverankert, die wichtigsten
 Nicht-Vakuum- und Positivanker laufen im selben Testbestand. Verbleibende Grenzen sind oben explizit
 und bewusst als strict-subset beziehungsweise best-effort-static-scan deklariert.
+
+
+## Korrektur-Durchlauf 5 (owner-entschieden): Default-deny-Positivliste für AK 6.7
+
+Der letzte Verifikationsbefund war kein weiterer Sonderfall, sondern eine strukturelle Widerlegung
+der Negativlistenrichtung: `System.Xml.XmlUrlResolver` ist direkt HTTP-fähig, trägt aber keine
+`System.Net`-Metadatenreferenz in der eigenen Assembly. Der Scan ist deshalb owner-entschieden für
+adapter-erreichbaren Code von „verboten, was bekannt gefährlich ist" auf **„verboten, was nicht
+ausdrücklich erlaubt ist"** umgebaut worden (`tests/Fondslupe.Tests/Adapters/AdapterMetadataScan.cs:55-153`,
+Scanintegration `:745-792`, Klassifikation `:1047-1095`).
+
+### Wurzelmenge und transitive Hülle
+
+- Die Wurzeln sind die konkreten Implementierungen der Adapter-SPI `IIssuerHoldingsAdapter`
+  (`FindAdapterViolations`, `AdapterMetadataScan.cs:198-240`). Die Erkennung folgt abgeleiteten
+  Schnittstellen und eigenen Basisklassen transitiv (`:355-395`), damit ein Adapter nicht durch eine
+  Zwischenstufe in der Implementierungskette aus der Wurzelmenge fällt.
+- Bewusste Kriterienentscheidung: Nicht jede Type im Namespace `Fondslupe.Web.Adapters` ist automatisch
+  eine eigene Positivlistenwurzel. `IssuerAdapterRetrievalService` und `IssuerAdapterResolver` rufen
+  Adapter von außen auf; sie sind nicht **von einem Adapter aus erreichbar** und gehören fachlich zur
+  Orchestrierung. Sie bleiben vollständig vom assemblyweiten Backstop erfasst, erweitern aber nicht
+  künstlich die Adapter-API-Inventur um MVC-/Persistenzoberfläche. Sobald ein Adapter einen eigenen
+  Hilfetyp referenziert, ist dieser dagegen unabhängig von Namespace und Sichtbarkeit Teil der Hülle.
+- `BuildTransitiveHull` (`:402-449`) folgt allen eigenen Assemblyreferenzen über Basistypen,
+  Schnittstellen, generische Argumente/Constraints, Attribute samt `typeof()`-Argumenten,
+  Properties, Events, Felder, Methodensignaturen inklusive expliziter Overrides, Custom-Modifiern und Funktionszeiger-Signaturen, Attribute an Interface-Implementierungen und generischen Constraints, lokale Variablen, Exceptionhandler und IL-Operanden.
+  Nested Types eines erreichten Typs werden ohne Zusatzbedingung aufgenommen; damit sind Closures,
+  Lambdas und Async-State-Machines nicht von einer bestimmten vom Compiler wählbaren IL-Form abhängig.
+- Die Hülle stoppt am Schnittstellenrand des Gateways: Adapter referenzieren nur
+  `IIssuerEgressGateway` und den passiven Antwortwert. Es existiert keine Metadatenkante vom Adapter
+  zur konkreten `HttpIssuerEgressGateway`-Implementierung; diese Implementierung wird daher nicht in
+  die Adapterhülle gezogen. Ihre legitime `System.Net.Http`-Nutzung bleibt ausschließlich über den
+  separaten assemblyweiten Ein-Gateway-Inventarscan erlaubt.
+
+### Positivliste und Feingranularität
+
+Die Positivliste enthält exakt **86 einzeln kommentierte Typoberflächen** (Zielkorridor 50-100) und
+**14 member-kontrollierte Typen**. Sie ist in `PositiveExternalTypes` (`AdapterMetadataScan.cs:63-153`)
+kuratiert; jeder Eintrag trägt eine Kurzbegründung. Inventarisiert sind im Kern primitive Werttypen,
+Datums-/Zeitwerte, kontrollierte Exceptions, Collections/LINQ über bereits materialisierte Daten,
+Span-/BinaryPrimitives-Binärparsing, MemoryStream/Stream ausschließlich als In-memory-Oberfläche,
+Encoding, invariante Kultur, SHA-256, CancellationToken/Task und die compilerzwangsläufigen
+Async-/Nullable-/Debugger-/Record-Metadaten, die passive `System.Data`-Reader-Schnittstelle sowie die
+kleine ExcelDataReader-Oberfläche. `System.Xml`, `System.Net`, Dateipfad-, Prozess-, Umgebungs-,
+Konfigurations-, Serialisierungs- und dynamische Ladeoberflächen sind bewusst nicht enthalten.
+
+Feingranularitätsentscheidung: **hybrid**. Passive Basiswerte, Collections, Spans und Compiler-Metadaten
+sind auf Typebene freigegeben; dort wäre eine Memberliste überwiegend Compiler-Rauschen ohne zusätzliche
+Sicherheitsaussage. Typen mit nennenswert gemischter Oberfläche sind member-kontrolliert: unter anderem
+`System.Type`, `System.Reflection.MemberInfo`, `System.Uri`, `System.Convert`, `TimeProvider`,
+`MemoryStream`, `BinaryPrimitives`, `Encoding`, `CultureInfo`, `SHA256`, `RuntimeHelpers` und
+`ExcelReaderFactory`. Beispiel: `Uri` ist als passiver Wert zum Gateway-Übergabepunkt erlaubt, aber nur
+Konstruktor und `AbsoluteUri`; schon `Uri.IsFile` ist ein Scanbefund. `Type.GetTypeFromHandle` und die
+Typgleichheit sind compiler-/recordbedingt erlaubt, während die Reflection-Lookup- und Invoke-Verbote
+unverändert greifen. Die Konsistenz zwischen Markierung und Memberinventar ist testassertiert.
+
+Die Liste ist außerdem **exakt**, nicht nur ausreichend: `PositiveInventory_IsExactForLegitimateAdapterHull`
+vergleicht die kuratierten Einträge mit den tatsächlich im Produktivadapter-Hull plus legitimer
+Gateway-only-Probehülle beobachteten externen Typen in beiden Richtungen. Ungenutzte Bequemlichkeits-
+einträge werden ebenso rot wie fehlende Freigaben. Dadurch ist jede künftige Erweiterung ein sichtbares,
+bewusstes Review-Ereignis und keine stillschweigende Aufweichung.
+
+### Schichtung mit den bisherigen Verboten
+
+Die Runde-4-Verbote bleiben eine eigenständige Schicht: Reflection-Memberzugriff und -Invoke,
+Expression-Tree-Kompilierung, dynamic/CallSites, Reflection.Emit/AssemblyLoadContext/DispatchProxy,
+Unsafe/Marshal/MemoryMarshal/GCHandle/NativeMemory, NativeLibrary, P/Invoke und Prozessstart sind auch
+dann Befunde, wenn der entsprechende Typ nicht ohnehin schon außerhalb der Positivliste läge. Diese
+Schicht ist die Voraussetzung dafür, dass die statische Positivliste vollständig ist: Sie schließt die
+bekannten dynamischen Umgehungskanäle, mit denen der eigentliche Zielmember erst zur Laufzeit erzeugt
+oder benannt würde. Die Positivliste schließt umgekehrt die von der Negativliste prinzipiell nicht
+erfassbaren synchron kompilierbaren Framework-Fassaden wie `XmlUrlResolver`.
+
+### Regressionen und Nicht-Vakuum-Nachweise
+
+- `XmlFacadeEgressHelperProbe` ist die kompilierte, niemals ausgeführte Endprüfungsprobe exakt in der
+  beanstandeten Form `new XmlUrlResolver().GetEntity(uri, null, typeof(Stream))`.
+  `Scan_DetectsXmlUrlResolverFrameworkFacadeWithoutSystemNetMetadata` erwartet den Positivlistenbefund
+  und zugleich explizit **kein** `System.Net`-Finding; der Nachweis ist daher nicht vakuum durch die
+  alte Netzwerkregel (`AdapterMetadataScanTests.cs:218-233`).
+- `TransitiveXmlFacadeRootProbe` referenziert die gefährliche Fassade nur über einen eigenen Hilfetyp
+  außerhalb des Adapter-Namespace. Der Test muss den Hilfetyp benennen und beweist damit die transitive
+  Cross-Namespace-Hülle (`:235-245`).
+- `IndirectSpiXmlFacadeAdapterProbe` implementiert die SPI nur über eine abgeleitete Schnittstelle und
+  beweist die transitive Root-Erkennung plus Hull-Follow im echten `FindAdapterViolations`-Einstieg
+  (`:247-258`).
+- `MemberControlledUriProbe` beweist die Member-Ebene nicht nur als Konzept: `Uri.IsFile` auf dem
+  ansonsten freigegebenen `Uri`-Typ ist ein expliziter `non-positive-list member`-Befund (`:260-270`).
+- Alle bisherigen kompilierten Schmuggelproben bleiben bestehen und werden weiterhin erkannt:
+  cross-file globaler HTTP-Alias, Prozessstart, P/Invoke, Reflection/Activator, assemblyweite
+  HTTP-/NativeLibrary-/Reflection-Expression-/Unsafe-Marshal-/Ping-/Generik-/Attributproben.
+- Der legitime Gateway-only-Adapter und die reale Produktivhülle scannen sauber; die Golden-Fixture
+  und die komplette Produktivsuite bleiben unverändert grün. Es gibt damit keinen nachgewiesenen
+  false positive der legitimen Adapter-Nutzung.
+
+### Pflichtenheft für künftige Positivlisten-Erweiterungen
+
+1. Jede neue externe Type- oder Memberfreigabe muss einzeln in `PositiveExternalTypes` beziehungsweise
+   `PositiveControlledMembers` stehen und einen kurzen fachlichen Grund tragen.
+2. Der Exactness-Test muss weiterhin grün sein; ungenutzte Einträge werden entfernt statt „vorsorglich"
+   akkumuliert.
+3. Bei Typen mit gemischter Fähigkeit ist Member-Ebene der Default; Typeebene ist nur für nachweislich
+   passive oder lokale In-memory-Oberflächen vertretbar.
+4. Netzwerk-, Dateipfad-/Dateisystem-, Prozess-, Umgebungs-/Konfigurations-, Serialisierungs-,
+   XML-Resolver-/Schema-/XSLT- und dynamische Ladeoberflächen sind für Adapter grundsätzlich nicht
+   erweiterungsfähig, solange keine erneute Owner-Architekturentscheidung den Adapterzweck ändert.
+5. Der Reviewer muss bei jeder Erweiterung prüfen, ob die Oberfläche selbst eine Fassade für Egress,
+   Ressourcenauflösung oder dynamische Ausführung ist — nicht nur, ob ihr Namespace harmlos klingt.
+6. Eine Positivlistenfreigabe einer Drittbibliotheks-API bleibt zusätzlich eine Dependency-Review-
+   Entscheidung über deren Implementierung; sie ist kein Beweis der Bibliotheksinterna.
+
+### Ehrliche verbleibende Grenzen
+
+- Für unbeabsichtigte Fehler, Review-Lücken und die gezeigten kompilierbaren Umgehungen ist die
+  Kombination statisch vollständig **innerhalb der eigenen adaptererreichbaren Metadatenhülle**: Jeder
+  externe Typ muss positiv inventarisiert sein, und die dynamischen Kanäle, die eine Referenz zur
+  Laufzeit verschwinden ließen, sind unabhängig verboten. Das ist stärker als die frühere best-effort-
+  Negativliste, aber immer noch ein statischer Beweis der kompilierten Assembly.
+- Ein vorsätzlich bösartiger Insider mit Schreibzugriff auf Produktcode **und** Scan/Positivliste kann
+  beide Seiten mitaushebeln oder die Liste bewusst aufweichen. Das ist ein Governance-/Review-Problem,
+  kein Scan-Problem; der Scan kann nur Manipulationen sichtbar und diffbar machen, nicht die Autorschaft
+  des Repositories ersetzen.
+- Der Scan prüft nicht transitiv den maschinellen oder reflektiven Interna-Code erlaubter externer
+  Bibliotheken. ExcelDataReader und die BCL bleiben bewusst kuratierte Vertrauensgrenzen. Diese Grenze
+  ist kleiner als zuvor, weil nur die benötigte API-Oberfläche freigegeben ist, aber sie ist nicht null.
+- Die Positivliste gilt nicht assemblyweit für MVC, EF, Update- und UI-Code. Das ist keine Lücke des
+  Adapterbeweises: Die Hülle ist adapterwurzelbasiert und umfasst alles von einem Adapter erreichbare
+  eigene Verhalten, während der Rest der Assembly niemals Adaptercode wird, nur weil er in derselben
+  Assembly liegt. Für diesen Rest bleiben die assemblyweiten Backstops in Kraft: keine Netzwerktypen
+  außerhalb des einen Gateways mit wenigen passiven Inventarausnahmen, keine Prozessstarts, keine
+  dynamische Lade-/Native-/Reflection-Umgehung und genau eine Gateway-Implementierung.
+- Der Gateway selbst und die msTools-Update-Brücke nutzen legitim Netzwerk beziehungsweise eine externe
+  Update-Bibliothek. Sie gehören nicht zur Adapterhülle und werden weiterhin durch ihre eigenen
+  assemblyweiten least-privilege-Inventare begrenzt.
+
+### Gesamtbewertung des fünften Korrekturdurchlaufs
+
+AK 6.7 ist jetzt für die adaptererreichbare eigene Assemblyhülle als default-deny-Metadatenbeweis
+implementiert: Der konkrete `XmlUrlResolver`-Gegenbeweis ist kompiliert regressionssicher erkannt,
+die Cross-Namespace- und Compiler-Hüllenlücken sind geschlossen, die bisherigen Reflection-/Unsafe-
+Verbote bleiben als Vollständigkeitsvoraussetzung erhalten, und die Positivliste ist exakt,
+einzeln begründet und gegen false positives der legitimen Produktivnutzung verankert. Die ehrlich
+verbleibenden Grenzen sind böswilliger Insider mit Scan-Schreibzugriff sowie die bewusst kuratierten
+Externimplementierungen; beide sind oben benannt und werden nicht als scanbewiesen behauptet.

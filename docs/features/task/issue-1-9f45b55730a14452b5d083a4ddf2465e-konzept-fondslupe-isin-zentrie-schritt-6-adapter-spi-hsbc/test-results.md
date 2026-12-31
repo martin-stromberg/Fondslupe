@@ -194,3 +194,32 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 | Reflection-/Expression-Probe | erkannt über `Type.GetField`, `FieldInfo.GetValue`, `Type.GetMethod`, `Type.GetProperty`, `PropertyInfo.GetValue`, `MethodBase/MethodInfo.Invoke`, Expression-Tree und Compile; zugleich nachweislich ohne `System.Net`-Finding |
 | Unsafe-/Marshal-Probe | `Unsafe`, `Marshal`, `MemoryMarshal` und `GCHandle` erkannt, ohne jede Netzwerktypreferenz |
 | Golden-Import-Positivanker | weiterhin erfolgreich über denselben Adapterpfad; die strict-subset-Framingregeln überrejecten den realen Export nicht |
+
+---
+
+## Korrektur-Durchlauf 5 (owner-entschiedener Default-deny-Metadatenscan)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test Fondslupe.slnx --nologo --no-restore` | **325/325 bestanden**, 0 Fehler, 0 übersprungen |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format Fondslupe.slnx --verify-no-changes --no-restore` | **sauber**, Exit 0 |
+| `git diff --check` | **sauber**, Exit 0 |
+
+### Neue Tests des fünften Korrekturdurchlaufs (+6)
+
+| Test | Nachweis |
+|---|---|
+| `Scan_DetectsXmlUrlResolverFrameworkFacadeWithoutSystemNetMetadata` | kompilierte Endprüfungsprobe `new XmlUrlResolver().GetEntity(...)` wird als `non-positive-list external reference` erkannt; zugleich ist explizit kein `System.Net`-Finding vorhanden — kein vakuum durch die alte Netzwerkregel |
+| `Scan_FollowsTransitiveOwnHelperOutsideAdapterNamespace` | die gleiche Fassade wird erkannt, wenn sie nur in einem eigenen Hilfetyp außerhalb des Adapter-Namespace referenziert ist |
+| `AdapterScan_RootsIndirectSpiImplementationsAndScansTheirTransitiveHull` | eine konkrete Probe implementiert die Adapter-SPI nur über eine abgeleitete Schnittstelle; sie bleibt dennoch Scanwurzel und ihre Cross-Namespace-Hülle wird geprüft |
+| `Scan_DetectsNonInventoryMemberOnMemberControlledPositiveType` | `Uri.IsFile` ist auf dem an sich freigegebenen passiven `Uri`-Typ ein member-level-Befund |
+| `PositiveInventory_IsExactForLegitimateAdapterHull` | bidirektionale Exaktheit: keine ungenutzten kuratierten Typen und keine beobachteten externen Typen ohne Kuratierung |
+| `PositiveInventory_MemberControlledTypesMatchTheirMemberInventory` | keine member-kontrollierte Type ohne Memberinventar und kein verwaistes Memberinventar |
+
+### Positivlisten-Inventur
+
+- **86** exakt inventarisierte externe Typoberflächen, jede mit Kurzbegründung.
+- **14** davon member-kontrolliert (unter anderem `System.Type`, `System.Reflection.MemberInfo`, `System.Uri`, `MemoryStream`, `BinaryPrimitives`, `Encoding`, `CultureInfo`, `SHA256`, `RuntimeHelpers`, `ExcelReaderFactory`).
+- Bewusst nicht enthalten: `System.Xml*`, `System.Net*`, Dateipfad-/Prozess-/Umgebungs-/Konfigurations-, Serialisierungs- und dynamische Ladeoberflächen.
+- Der Produktivadapter-Hull und die legitime Gateway-only-Negativkontrolle scannen ohne false positive; alle bisherigen Schmuggelproben schlagen weiterhin fehl.

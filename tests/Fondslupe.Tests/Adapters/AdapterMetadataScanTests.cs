@@ -215,6 +215,90 @@ public sealed class AdapterMetadataScanTests
             "Fondslupe.Web.Adapters.IIssuerEgressGateway",
             "Fondslupe.Web.Infrastructure.AssemblyWide");
 
+    /// <summary>
+    /// Owner-decided final regression probe: XmlUrlResolver is HTTP-capable without carrying any
+    /// System.Net reference. The old namespace denylist structurally could not see it; default-deny
+    /// rejects it because System.Xml is not in the curated adapter API inventory.
+    /// </summary>
+    [Fact]
+    public void Scan_DetectsXmlUrlResolverFrameworkFacadeWithoutSystemNetMetadata()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Web.Infrastructure.XmlFacadeEgressHelperProbe");
+        Assert.Contains(violations, violation =>
+            violation.Contains("System.Xml.XmlUrlResolver", StringComparison.Ordinal)
+            && violation.Contains("non-positive-list", StringComparison.Ordinal));
+        Assert.DoesNotContain(violations, violation => violation.Contains("System.Net", StringComparison.Ordinal));
+    }
+
+    /// <summary>The transitive hull follows own helper types across namespaces, closing the cross-namespace evasion.</summary>
+    [Fact]
+    public void Scan_FollowsTransitiveOwnHelperOutsideAdapterNamespace()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.TransitiveXmlFacadeRootProbe");
+        Assert.Contains(violations, violation =>
+            violation.Contains("XmlFacadeEgressHelperProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Xml.XmlUrlResolver", StringComparison.Ordinal));
+    }
+
+    /// <summary>Root-selection regression: SPI implementation through a derived interface is still an adapter root, and its cross-namespace helper is scanned.</summary>
+    [Fact]
+    public void AdapterScan_RootsIndirectSpiImplementationsAndScansTheirTransitiveHull()
+    {
+        var violations = AdapterMetadataScan.FindAdapterViolations(
+            TestAssemblyPath(),
+            ProductionAdapterNamespace,
+            SanctionedGatewayType);
+        Assert.Contains(violations, violation =>
+            violation.Contains("XmlFacadeEgressHelperProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Xml.XmlUrlResolver", StringComparison.Ordinal));
+    }
+
+    /// <summary>Member-level regression: Uri is positive as a passive value type, but non-inventory members are still rejected.</summary>
+    [Fact]
+    public void Scan_DetectsNonInventoryMemberOnMemberControlledPositiveType()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.MemberControlledUriProbe");
+        Assert.Contains(violations, violation =>
+            violation.Contains("System.Uri.get_IsFile", StringComparison.Ordinal)
+            && violation.Contains("non-positive-list member", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Positive-list hygiene: the curated inventory is exact rather than a gradually widening bag of
+    /// conveniences. Every entry must be observed either in the production adapter hull or in the
+    /// legitimate gateway-only probe hull, and every observed external type must be curated.
+    /// </summary>
+    [Fact]
+    public void PositiveInventory_IsExactForLegitimateAdapterHull()
+    {
+        var observed = AdapterMetadataScan.InventoryAdapterExternalTypes(ProductionAssemblyPath(), ProductionAdapterNamespace)
+            .Concat(AdapterMetadataScan.InventorySingleTypeExternalTypes(
+                TestAssemblyPath(),
+                "Fondslupe.Tests.Adapters.SmuggleProbes.LegitimateAdapterProbe"))
+            .ToHashSet(StringComparer.Ordinal);
+        var curated = AdapterMetadataScan.PositiveExternalInventoryNames.ToHashSet(StringComparer.Ordinal);
+
+        var unusedCuratedEntries = curated.Except(observed).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        var uncataloguedObservedEntries = observed.Except(curated).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Assert.True(unusedCuratedEntries.Length == 0, "Unused positive-inventory entries: " + string.Join(", ", unusedCuratedEntries));
+        Assert.True(uncataloguedObservedEntries.Length == 0, "Observed but uncatalogued external entries: " + string.Join(", ", uncataloguedObservedEntries));
+    }
+
+    /// <summary>Hybrid-granularity hygiene: every type marked member-controlled has an explicit member inventory, with no orphan inventory.</summary>
+    [Fact]
+    public void PositiveInventory_MemberControlledTypesMatchTheirMemberInventory()
+    {
+        Assert.Equal(
+            AdapterMetadataScan.MemberControlledPositiveTypeNames,
+            AdapterMetadataScan.PositiveControlledMemberTypeNames);
+    }
+
     /// <summary>Negative control: the legitimate adapter shape scans clean — no over-rejection.</summary>
     [Fact]
     public void Scan_AcceptsLegitimateAdapterShape()

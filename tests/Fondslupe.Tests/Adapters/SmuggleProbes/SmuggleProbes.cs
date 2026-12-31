@@ -64,3 +64,21 @@ internal static class LegitimateAdapterProbe
         return response.StatusCode;
     }
 }
+
+/// <summary>
+/// Transitive-hull probe root: the dangerous framework facade is not referenced by this type at
+/// all, only by a helper in another namespace. The positive scan must follow that own-assembly
+/// reference instead of stopping at the adapter namespace boundary.
+/// </summary>
+internal static class TransitiveXmlFacadeRootProbe
+{
+    public static object? Fetch(System.Uri uri)
+        => Fondslupe.Web.Infrastructure.XmlFacadeEgressHelperProbe.Fetch(uri);
+}
+
+/// <summary>Probe: a type may be positive-listed while individual non-inventory members remain forbidden.</summary>
+internal static class MemberControlledUriProbe
+{
+    public static bool IsFile(System.Uri uri)
+        => uri.IsFile;
+}
