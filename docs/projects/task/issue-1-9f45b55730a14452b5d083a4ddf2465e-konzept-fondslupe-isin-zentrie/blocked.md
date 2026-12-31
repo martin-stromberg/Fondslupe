@@ -36,3 +36,33 @@ c) Andere Entscheidung.
 ## Aufloesung (vom Orchestrator dokumentiert)
 
 Owner entschied Variante (a) mit Architekturwechsel zur Senken-Sanitization nach Erlaeuterung der Alternativen. Drei Korrekturiterationen auf quellbasierter Ebene (Regelchirurgie, Kategorie-Klemmung) waren von der unabhaengigen Verifikation jeweils widerlegt worden; die positionsbasierte Senken-Sanitization (Maskierung tokenfoermiger Zeichenketten am finalen Log-Ausgang, kategorie- und scope-unabhaengig) wurde implementiert und von der fokussierten unabhaengigen Verifikation am 2026-12-31 BESTAETIGT (final-verification-schritt-3.md: Urteil „Korrektur bestaetigt"). Verbleibende dokumentierte Restgrenzen: transformierte Deposition durch tokenkennende Akteure (z.B. Grossschreibungsvarianten — betrifft keine gueltigen Tokens) sowie Kanaele ausserhalb der ILogger-Pipeline (EventSource/W3C/externe Telemetrie, aktuell nicht aktiviert). Schritt 3 ist fachlich abgeschlossen, externe Verifikation (AK 3.15/3.16) ausstehend; Blockade aufgeloest.
+
+---
+
+# Blockade Schritt 6 — Rundenbegrenzung erreicht (dokumentiert vom Orchestrator)
+
+**Datum:** 2026-12-31. **Status:** Blockiert, Entscheidung beim Owner.
+
+## Ausgangslage
+
+Schritt 6 hat drei unabhängige Abnahmedurchläufe durchlaufen. Durchlauf 3 (final, acceptance-schritt-6.3.md) endet formal mit „Abweichungen gefunden" — die Rundenbegrenzung ist erreicht.
+
+## Substanzlage
+
+Breite Substanz verifiziert: Golden-Fixture unabhängig bestätigt (1290/1290 exakt, bereinigter Hash reproduziert), alle 22 Mutationsfixtures kontrolliert verworfen, 288/288 Tests, 33/33 node, 7/7 Checks grün, Fixture-Bereinigung zweifach unabhängig reproduziert, FORMULA-/Fehlerzellen-Standardfälle geschlossen.
+
+## Verbleibende Abweichungen (alle im selben Komplex: Binärparser-Härtung + Scan-Tragweite)
+
+1. **AK 6.3 — FORMULA-Bypass über doppelten OLE-Verzeichniseintrag:** BiffWorkbookStructureGuard wählt „letzter Treffer gewinnt" statt der Red-Black-Baum-Semantik von ExcelDataReader; Probe mit baumerreichbarem FORMULA-Stream + verwaistem neutralem Duplikat importierte erfolgreich 1290 Positionen. Kleinräumige Korrektur: Duplikate fail-closed verwerfen bzw. exakt die Reader-Auswahlsemantik nachbilden.
+2. **AK 6.3 — Speicher-Amplifikation im DIFAT/FAT-Aufbau:** 4608-Byte-Probe erzeugt rechnerisch ~1 Mrd. FAT-Einträge (keine Deduplikation/Begrenzung). Kleinräumige Korrektur: Iterations-/Größenkappen mit fail-closed.
+3. **AK 6.7 — Metadatenscan nicht assemblyweit tragend:** Hilfstypen in Nicht-Adapter-Namespaces umgehen den Adapterscope-Scan; generische Argumente nicht gescannt (Probe 1/1 bestanden). Korrektur: Scan auf gesamte Produktiv-Assembly ausweiten (mit sauberer Positivliste erlaubter Netznutzung — die Update-/Gateway-Stellen) plus generische Argumente einbeziehen.
+
+## Einordnung des Orchestrators
+
+Alle drei Befunde sind kleinräumig lokalisiert und präzise umrissen; kein Architekturbruch. Der Korrekturpfad ist klar. Alternativdiskussion wert: ob der eigene Binärparser die richtige Verteidigungstiefe ist oder ob die FORMULA-Problematik konzeptionell anders (z.B. Vergleichs-Neuparsing über zweite unabhängige Bibliothek) gelöst werden sollte — das sollte die Korrektur erneut prüfen, denn jede Runde fand bisher neue Parser-Kanten.
+
+## Entscheidungsoptionen des Owners
+
+a) Gezielte finale Korrektur autorisieren mit fokussierter unabhängiger Verifikation (Empfehlung des Orchestrators).
+b) Abweichungen dokumentiert hinnehmen mit Restpunkt-Registrierung.
+c) Andere Entscheidung.
