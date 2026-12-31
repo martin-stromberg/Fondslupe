@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
 using ExcelDataReader;
 using Fondslupe.Web.Holdings;
 
@@ -28,12 +27,6 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
     };
 
     private readonly TimeProvider _timeProvider;
-
-    static HsbcHoldingsAdapter()
-    {
-        // BIFF (.xls) strings may use legacy code pages; the provider is part of the shared framework.
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-    }
 
     /// <summary>Initializes the adapter with the application time provider.</summary>
     public HsbcHoldingsAdapter(TimeProvider timeProvider)

@@ -225,3 +225,54 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 - **14** davon member-kontrolliert (unter anderem `System.Type`, `System.Reflection.MemberInfo`, `System.Uri`, `MemoryStream`, `BinaryPrimitives`, `Encoding`, `CultureInfo`, `SHA256`, `RuntimeHelpers`, `ExcelReaderFactory`).
 - Bewusst nicht enthalten: `System.Xml*`, `System.Net*`, Dateipfad-/Prozess-/Umgebungs-/Konfigurations-, Serialisierungs- und dynamische Ladeoberflächen.
 - Der Produktivadapter-Hull und die legitime Gateway-only-Negativkontrolle scannen ohne false positive; alle bisherigen Schmuggelproben schlagen weiterhin fehl.
+
+---
+
+## Korrektur-Durchlauf 6 (Scan-Implementierungsmängel Positivliste, Verifikation Durchlauf 5)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test Fondslupe.slnx --nologo` (Debug) | **336/336 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --configuration Release --nologo` | **336/336 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --configuration Release --collect:"XPlat Code Coverage"` (exakter CI-Coverage-Modus) | **336/336 bestanden**, 0 Fehler, 0 übersprungen; Coverage-Artefakt erzeugt |
+| `npm run test:release` | **33/33 bestanden** (fail 0) |
+| `dotnet format Fondslupe.slnx --verify-no-changes` | **sauber**, Exit 0 |
+| `git diff --check` | **sauber**, Exit 0 |
+| Rot-Nachweis: `ResolveOwnType` temporär auf Vorkorrekturverhalten zurückgesetzt | `AdapterScan_DetectsXmlEgressBehindGenericBaseClassInstantiation` und `AdapterScan_RecognizesEveryConcreteRootShapeButNeverAbstractOrOpenGenericTypes` **scheitern rot** (2/2 FAIL) — Regressionstests nicht vakuum; nach Wiederherstellung 33/33 Scan-Tests grün |
+
+### Neue Tests des sechsten Korrekturdurchlaufs (+11)
+
+| Test | Nachweis |
+|---|---|
+| `AdapterScan_RecognizesEveryConcreteRootShapeButNeverAbstractOrOpenGenericTypes` | strukturell unabhängige Wurzelprobe über die neue schmale `FindAdapterRoots`-Fläche: kompilierte Fixtures aller Ableitungsformen (direkte SPI, nicht-generische abstrakte Basis, generische Basisklasseninstanziierung, generisch instanziierte abgeleitete Schnittstelle) müssen Wurzeln sein; abstrakte Basen und offene generische Definitionen dürfen keine sein |
+| `AdapterScan_DetectsXmlEgressBehindGenericBaseClassInstantiation` | die exakte Prüferprobe (generische Basisklassenableitung + `XmlUrlResolver`) wird im echten `FindAdapterViolations`-Einstieg erkannt |
+| `AdapterScan_ScansEveryRootShapePayload` (Vier-Fälle-Theorie) | jede kompilierte Nutzlastform wird über ihre eigene Wurzelerkennung gescannt |
+| `Scan_DoesNotExtendSanctionToHandwrittenNestedTypes` | handgeschriebener Nested Type mit eigenem `HttpClient` innerhalb eines sanktionierten Typs wird erkannt; Negativkontrolle: compilererzeugte Async-State-Machine des sanktionierten Rumpfs bleibt sanktioniert |
+| `Scan_DetectsSha256HashDataStreamOverload` | `SHA256.HashData(System.IO.Stream)` ist ein `non-positive-list member`-Befund — Signatur- statt Namenskontrolle |
+| `Scan_DetectsTaskContinueWithFireAndForget` | `Task<T>.ContinueWith` ist kein freigegebenes Mitglied mehr |
+| `Scan_DetectsEncodingRegisterProviderProcessGlobalHook` | `Encoding.RegisterProvider` ist keine Adapteroberfläche (zusätzlich typweise nicht mehr positiv inventarisiert) |
+| `Scan_DetectsCastToIDisposableGatewayDisposal` | die exakte Prüferprobe `gateway is IDisposable` + `Dispose()` scheitert am Cast-Verbot |
+
+### Kompilierte Probe-Fixtures (niemals ausgeführt)
+
+| Fixture | Form |
+|---|---|
+| `DirectSpiXmlEgressShapeProbe` | direkte SPI-Implementierung mit `XmlUrlResolver`-Nutzlast |
+| `NonGenericBaseShapeProbe`/`NonGenericDerivedXmlEgressShapeProbe` | nicht-generische abstrakte Basis (Negativform) + konkrete Ableitung mit Nutzlast |
+| `GenericBaseShapeProbe<T>`/`GenericBaseXmlEgressShapeProbe` | generische abstrakte Basis (Negativform) + konkrete Ableitung über `GenericBaseShapeProbe<object>` — die exakte Prüfer-Evasion |
+| `IGenericSpiShapeProbe<T>`/`GenericInterfaceXmlEgressShapeProbe` | generisch instanziierte abgeleitete Schnittstelle mit Nutzlast |
+| `OpenGenericShapeProbe<T>` | offene generische SPI-Implementierung — darf nie Wurzel sein |
+| `NestedSanctionGatewayProbe`/`HandwrittenNestedHttpProbe` | Sanktionsparent mit handgeschriebenem Nested-Type-`HttpClient` plus legitimer Async-Negativkontrolle |
+| `Sha256StreamOverloadProbe`, `TaskContinuationProbe`, `EncodingRegisterProviderProbe`, `GatewayDisposableCastProbe` | die vier konditionalen Fassaden der Member-Kontrollbefunde |
+
+### Produktivänderung
+
+`Encoding.RegisterProvider(CodePagesEncodingProvider.Instance)` wanderte aus dem statischen
+Konstruktor des `HsbcHoldingsAdapter` in die Composition Root (`Program.cs`); der Testharness
+registriert den Provider per `ModuleInitializer` (`EncodingProviderRegistration.cs`). Der Adapter
+hält damit keinen prozessglobalen Mutationshook mehr — scanerzwungen, nicht nur konventionell.
+
+### Inventar-Delta
+
+- Typoberflächen: 86 → **84** (`System.Text.CodePagesEncodingProvider` und `System.Text.EncodingProvider` nach der RegisterProvider-Verlagerung ungenutzt und exactness-erzwungen entfernt).
+- Member-kontrollierte Typen: weiterhin **14** (`Task`1` neu member-kontrolliert, `CodePagesEncodingProvider` entfallen) — erstmals **signaturgenau** statt namensbasiert.

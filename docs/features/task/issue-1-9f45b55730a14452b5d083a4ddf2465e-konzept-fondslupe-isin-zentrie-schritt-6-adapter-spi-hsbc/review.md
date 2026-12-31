@@ -814,3 +814,129 @@ Verbote bleiben als Vollständigkeitsvoraussetzung erhalten, und die Positivlist
 einzeln begründet und gegen false positives der legitimen Produktivnutzung verankert. Die ehrlich
 verbleibenden Grenzen sind böswilliger Insider mit Scan-Schreibzugriff sowie die bewusst kuratierten
 Externimplementierungen; beide sind oben benannt und werden nicht als scanbewiesen behauptet.
+
+## Korrektur-Durchlauf 6: Scan-Implementierungsmängel der Positivliste (Verifikation Durchlauf 5)
+
+Die Positivlisten-**Architektur** ist owner-entschieden und vom Verifizierer bestätigt; dieser
+Durchlauf korrigiert ausschließlich die drei beanstandeten **Implementierungs**mängel des Scans
+(`verification-schritt-6-positivliste.md`): generische Wurzelerkennung samt Exactness-Zirkularität,
+lexikalisch vererbte Nested-Type-Sanktion und namens- statt signaturbasierte Memberkontrolle mit
+den vier Einzelfundstellen.
+
+### Mangel 1: Wurzelerkennung generischer Basisklassen und konkrete-Implementierungs-Kriterium
+
+- `ResolveOwnType` (`AdapterMetadataScan.cs:528-557`) lehnte jede `TypeSpecification` ab. Eine
+  Basisklasseninstanziierung wie `GenericBase<object>` ist im kompilierten IL genau eine
+  `GenericInstanceType`; die Vererbungskette riss exakt dort, die konkrete Ableitung wurde nie
+  Wurzel und niemals Teil der Hülle — der kompilierte XmlUrlResolver-Schmuggeladapter des
+  Verifizierers passierte alle 22 Scan-Tests. Korrektur: die Auflösung verfolgt jetzt den
+  **Elementtyp** (`reference.GetElementType()`), der bei generischen Instanzen die eigene generische
+  Typdefinition benennt; die generischen Argumente bleiben über `ExpandTypeReference` unverändert
+  Scan- und Hüllenoberfläche. Dieselbe Korrektur schließt generisch instanziierte abgeleitete
+  Schnittstellen in `ImplementsInterfaceTransitively`.
+- Das Wurzelkriterium ist jetzt das dokumentierte: `SelectAdapterRoots` (`:394-407`) akzeptiert
+  ausschließlich **instantiierbare** Typen — keine Schnittstellen, keine abstrakten Klassen, keine
+  offenen generischen Typdefinitionen. Abstrakte/offene Typen verlieren dadurch keine Abdeckung:
+  Jede konkrete Ableitung ist selbst Wurzel, und ihre Basistyp-Metadatenkante zieht die abstrakte
+  Definition in die gescannte Hülle. Eine saubere abstrakte Basis kann keine Scanabdeckung mehr
+  vortäuschen, während die gefährliche konkrete Ableitung unsichtbar bleibt.
+- **Entzirkularisierung der Exactness-Prüfung:** Der Exactness-Test benutzt notwendigerweise
+  dieselbe Wurzel-/Hüllenkonstruktion wie der Scan und kann daher nie selbst der Vollständigkeits-
+  beweis sein. Die strukturell unabhängige Kontrolle ist jetzt die Probe-Methode: kompilierte
+  Adapterwurzel-Fixtures in allen Ableitungsformen (`AdapterRootShapeProbes.cs` — direkte SPI,
+  nicht-generische abstrakte Basis, **generische Basisklasseninstanziierung** als exakte
+  Prüferform, generisch instanziierte abgeleitete Schnittstelle), jede mit der XmlUrlResolver-
+  Nutzlast. `AdapterScan_RecognizesEveryConcreteRootShapeButNeverAbstractOrOpenGenericTypes`
+  erzwingt die Wurzelerkennung jeder Form direkt über die neue, schmale `FindAdapterRoots`-Fläche
+  — ohne jede Hüllen-/Inventarlogik — und erzwingt zugleich, dass abstrakte und offen generische
+  Typen **keine** Wurzeln sind. `AdapterScan_ScansEveryRootShapePayload` (Vier-Fälle-Theorie) und
+  `AdapterScan_DetectsXmlEgressBehindGenericBaseClassInstantiation` erzwingen, dass die Nutzlast
+  jeder Form im echten `FindAdapterViolations`-Einstieg gemeldet wird.
+- **Empirischer Rot-Nachweis:** Mit temporär auf das Vorkorrekturverhalten zurückgesetztem
+  `ResolveOwnType` scheitern beide Schlüsseltests (`AdapterScan_DetectsXmlEgressBehindGenericBaseClassInstantiation`,
+  `AdapterScan_RecognizesEveryConcreteRootShape...`) tatsächlich rot — die Regressionstests sind
+  nicht vakuum. Nach der Wiederherstellung sind alle 33 Scan-Tests wieder grün.
+
+### Mangel 2: Nested-Type-Sanktionierung
+
+`IsSanctioned` (`:801-832`) vererbte Sanktionen lexikalisch an alle äußeren Typen; ein
+handgeschriebener Nested Type im Gateway passierte mit eigenem `HttpClient` Strict-Scan und
+Netzbackstop. Lexikalisches Nesting ist keine Sicherheitsgrenze. Korrektur: Die Sanktion wird nur
+noch an **compilererzeugte** Nested Types vererbt (CompilerGenerated-Attribut oder unsprechbarer
+`<`-Name — State-Machines/Closures sind die Compiler-Absenkung des ohnehin sanktionierten
+Methodenrumpfs); handgeschriebene Nested Types durchlaufen die Prüfung selbständig.
+Regressionstest `Scan_DoesNotExtendSanctionToHandwrittenNestedTypes` mit der Prüfer-Probe
+(`NestedSanctionGatewayProbe` + handgeschriebenem `HandwrittenNestedHttpProbe` mit eigenem
+HttpClient): Vor der Korrektur null Verletzungen, jetzt `System.Net`-Befund am Nested Type —
+und die Negativkontrolle beweist, dass die echte Async-State-Machine des sanktionierten Rumpfs
+weiterhin sanktioniert bleibt (kein false positive des legitimen Gateway).
+
+### Mangel 3: Signaturbasierte Memberkontrolle und die vier Einzelfundstellen
+
+Die Memberkontrolle verglich nur `member.Name` und gab damit still alle gleichnamigen Überladungen
+frei. Korrektur: `ControlledMemberKey` (`:1216-1227`) bildet den Schlüssel aus Name **und exakter
+Parametertypliste**; `PositiveControlledMembers` (`:185-242`) führt jetzt Signaturschlüssel.
+Einzelfundstellen-Entscheidungen:
+
+1. **`SHA256.HashData(Stream)` — verboten.** Der Adapter hasht ausschließlich die bereits
+   vollständig und größenbegrenzt im Speicher liegenden Gateway-Bytes; er braucht Stream-Hashing
+   legitim nicht. Nur `HashData(System.Byte[])` ist freigegeben. Eine streamkonsumierende Hash-API
+   ist eine IO-Fassade, deren Sicherheit allein am gelieferten Objekt hinge — genau die
+   konditionale Fassade, die die Positivliste ausschließen soll. Regressionstest
+   `Scan_DetectsSha256HashDataStreamOverload` mit kompilierter Probe.
+2. **`Task<T>.ContinueWith` — verboten.** `Task`1` ist jetzt member-kontrolliert; freigegeben
+   sind nur das compilerzwangsläufige `GetAwaiter()` und `ConfigureAwait(System.Boolean)`.
+   Fire-and-forget-Continuation ist keine passive Parsing-Oberfläche und entsteht im await-basierten
+   SPI-Vertrag legitim nie. Regressionstest `Scan_DetectsTaskContinueWithFireAndForget`.
+3. **`IDisposable` — begründete Freigabe mit präziser Einschränkung.** Typelevel bleibt
+   `IDisposable` freigegeben, weil In-memory-Parsing-Ressourcen und der ExcelDataReader-Vertrag
+   Disposal legitim erfordern; das ist die dokumentierte Abwägung statt stiller Aufweichung. Das
+   konkrete Gateway-Disposal ist dennoch geschlossen: `castclass`/`isinst` auf `System.IDisposable`
+   ist im Adapter-Strict-Scan verboten (`:1061-1076`), weil Adapter empfangene Objekte niemals in
+   fremdes Eigentum umtypisieren — `using` auf statisch typisierten Ressourcen kompiliert ohne
+   Cast. Die Einschränkung ist wirksam, weil die einzige Gateway-Implementierung exakt
+   `IIssuerEgressGateway` und `IDisposable` implementiert: Ein Cast auf irgendeine andere
+   Schnittstelle scheitert zur Laufzeit, Reflection/Unsafe-Umwege sind unabhängig verboten.
+   Ehrliches Residuum: Implementiert eine künftige Gateway-Implementierung zusätzliche
+   Schnittstellen, muss diese Härtung erneut geprüft werden; Verfügbarkeitsangriffe über die
+   legitime Gateway-Nutzung selbst bleiben Governance-/Policy-Grenze, kein Scangegenstand.
+   Regressionstest `Scan_DetectsCastToIDisposableGatewayDisposal` mit der exakten Prüfer-Probe
+   `gateway is IDisposable`.
+4. **`Encoding.RegisterProvider` — verboten und aus dem Adapter entfernt.** Der prozessglobale
+   Hook ist Composition-Root-Macht: Die Registrierung wanderte aus dem statischen Konstruktor des
+   Adapters in `Program.cs` (Produktivpfad) beziehungsweise in einen `ModuleInitializer` des
+   Testharness. `RegisterProvider` ist kein positives Mitglied mehr; die dadurch ungenutzten
+   Inventareinträge `System.Text.CodePagesEncodingProvider` und `System.Text.EncodingProvider`
+   sind entfernt (Exactness). `Encoding.GetString` ist nur noch in der verwalteten
+   `(byte[], int, int)`-Überladung freigegeben — die pointerbasierte Überladung bleibt auch dann
+   ausgeschlossen, falls unsafe je aktiviert würde. Regressionstest
+   `Scan_DetectsEncodingRegisterProviderProcessGlobalHook`.
+
+Das Positivinventar umfasst jetzt **84 Typoberflächen** und weiterhin **14 member-kontrollierte
+Typen** (`Task`1` neu, `CodePagesEncodingProvider` entfallen), letztere erstmals signaturgenau.
+
+### Verifikationsstatus
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test` Debug | **336/336 bestanden** |
+| `dotnet test` Release | **336/336 bestanden** |
+| `dotnet test` Release `--collect:"XPlat Code Coverage"` (exakter CI-Modus) | **336/336 bestanden** |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format --verify-no-changes` | sauber |
+| Rot-Nachweis Hauptbefund (revertiertes `ResolveOwnType`) | beide Schlüsseltests scheitern wie gefordert |
+
+### Ehrlich aktualisierte Restgrenzen
+
+- Die strict-subset- und Vertrauensgrenzen der Durchläufe 4/5 gelten unverändert (externe
+  Implementierungen von BCL/ExcelDataReader, kein transitiver Maschinenscan, böswilliger Insider
+  mit Scan-Schreibzugriff als Governance-Problem).
+- Die Wurzelvollständigkeit ist jetzt probenbasiert für alle kompilierbaren eigenassemblyinternen
+  Ableitungsformen erzwungen. Externe Zwischenbasen/-schnittstellen aus Drittbibliotheken bleiben
+  Teil der dokumentierten Dependency-Vertrauensgrenze — ihre Typen würden ohne Positivlisteneintrag
+  in der Hülle ohnehin auffallen, aber die externe Implementierung selbst bleibt kuratierte
+  Vertrauensgrenze.
+- Die `Stream`-Typelevel-Freigabe bleibt eine dokumentierte bedingte Fassade: Ihre Sicherheit beruht
+  darauf, dass keine gefährliche Stream-Implementierung konstruierbar oder nachweislich in den
+  Adapter gelangt — mit der Signaturschärfung ist die letzte bekannte streamkonsumierende
+  Freigabe (`HashData(Stream)`) geschlossen.

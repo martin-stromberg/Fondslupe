@@ -14,6 +14,11 @@ if (ClientCommandLineRunner.IsClientCommand(args))
     return await ClientCommandLineRunner.RunAsync(args, Console.Out, Console.Error);
 }
 
+// BIFF (.xls) workbooks may carry legacy code-page strings. Provider registration is a
+// process-global mutation hook and therefore belongs exactly here in the composition root:
+// adapters must never hold that power, which the adapter metadata scan enforces.
+System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+
 var builder = WebApplication.CreateBuilder(args);
 
 // ASP.NET Core framework diagnostics can embed raw, attacker-controlled request paths in Debug/Trace

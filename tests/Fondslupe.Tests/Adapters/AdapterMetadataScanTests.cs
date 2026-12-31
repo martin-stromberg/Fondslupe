@@ -317,4 +317,130 @@ public sealed class AdapterMetadataScanTests
             "Fondslupe.Tests.Adapters.SmuggleProbes.LegitimateAdapterProbe");
         Assert.Empty(violations);
     }
+
+    /// <summary>
+    /// Round-5 structural de-circularization: root recognition is asserted directly against
+    /// compiled fixtures of every inheritance shape, independent of any hull/inventory logic.
+    /// The generic base-class shape is the examiner's exact evasion — before the correction this
+    /// test fails because the concrete derivative never becomes a root.
+    /// </summary>
+    [Fact]
+    public void AdapterScan_RecognizesEveryConcreteRootShapeButNeverAbstractOrOpenGenericTypes()
+    {
+        var roots = AdapterMetadataScan.FindAdapterRoots(TestAssemblyPath(), ProductionAdapterNamespace);
+
+        Assert.Contains("Fondslupe.Web.Adapters.DirectSpiXmlEgressShapeProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.NonGenericDerivedXmlEgressShapeProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.GenericBaseXmlEgressShapeProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.GenericInterfaceXmlEgressShapeProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.IndirectSpiXmlFacadeAdapterProbe", roots);
+
+        // Negative shapes: abstract bases and open generic definitions are not instantiable and
+        // must never pose as roots — their concrete derivatives carry them into the hull instead.
+        Assert.DoesNotContain("Fondslupe.Web.Adapters.NonGenericBaseShapeProbe", roots);
+        Assert.DoesNotContain("Fondslupe.Web.Adapters.GenericBaseShapeProbe`1", roots);
+        Assert.DoesNotContain("Fondslupe.Web.Adapters.OpenGenericShapeProbe`1", roots);
+    }
+
+    /// <summary>
+    /// The exact round-5 examiner probe as a compiled regression: a concrete adapter hidden behind
+    /// a generic base-class instantiation, carrying XmlUrlResolver. Before the correction this test
+    /// is red because the type never enters the hull — no violation can be reported for it.
+    /// </summary>
+    [Fact]
+    public void AdapterScan_DetectsXmlEgressBehindGenericBaseClassInstantiation()
+    {
+        var violations = AdapterMetadataScan.FindAdapterViolations(
+            TestAssemblyPath(),
+            ProductionAdapterNamespace,
+            SanctionedGatewayType);
+        Assert.Contains(violations, violation =>
+            violation.Contains("GenericBaseXmlEgressShapeProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Xml.XmlUrlResolver", StringComparison.Ordinal));
+    }
+
+    /// <summary>Root-shape coverage: every compiled payload shape is reached by the strict scan through its own root recognition.</summary>
+    [Theory]
+    [InlineData("DirectSpiXmlEgressShapeProbe")]
+    [InlineData("NonGenericDerivedXmlEgressShapeProbe")]
+    [InlineData("GenericBaseXmlEgressShapeProbe")]
+    [InlineData("GenericInterfaceXmlEgressShapeProbe")]
+    public void AdapterScan_ScansEveryRootShapePayload(string probeTypeName)
+    {
+        var violations = AdapterMetadataScan.FindAdapterViolations(
+            TestAssemblyPath(),
+            ProductionAdapterNamespace,
+            SanctionedGatewayType);
+        Assert.Contains(violations, violation =>
+            violation.Contains(probeTypeName, StringComparison.Ordinal)
+            && violation.Contains("System.Xml.XmlUrlResolver", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Round-5 nested-sanction regression: a hand-written nested type inside a sanctioned type
+    /// must be scanned independently — lexical nesting is not a security boundary. Before the
+    /// correction the nested type inherited the gateway sanction and its HttpClient passed.
+    /// </summary>
+    [Fact]
+    public void Scan_DoesNotExtendSanctionToHandwrittenNestedTypes()
+    {
+        const string sanctionedProbeParent = "Fondslupe.Tests.Adapters.SmuggleProbes.NestedSanctionGatewayProbe";
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            sanctionedProbeParent,
+            sanctionedProbeParent);
+
+        Assert.Contains(violations, violation =>
+            violation.Contains("HandwrittenNestedHttpProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Net", StringComparison.Ordinal));
+
+        // Negative control: the compiler-generated state machine of the sanctioned parent's own
+        // async method is the lowered form of the sanctioned body and must keep its sanction.
+        Assert.DoesNotContain(violations, violation => violation.Contains("FetchInsideSanctionedParentAsync", StringComparison.Ordinal));
+    }
+
+    /// <summary>Round-5 signature regression: the Stream overload of SHA256.HashData is not part of the reviewed in-memory subset.</summary>
+    [Fact]
+    public void Scan_DetectsSha256HashDataStreamOverload()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.Sha256StreamOverloadProbe");
+        Assert.Contains(violations, violation =>
+            violation.Contains("SHA256.HashData(System.IO.Stream)", StringComparison.Ordinal)
+            && violation.Contains("non-positive-list member", StringComparison.Ordinal));
+    }
+
+    /// <summary>Round-5 regression: fire-and-forget continuations are not passive async surface; only awaiter access is admitted on Task&lt;T&gt;.</summary>
+    [Fact]
+    public void Scan_DetectsTaskContinueWithFireAndForget()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.TaskContinuationProbe");
+        Assert.Contains(violations, violation =>
+            violation.Contains("ContinueWith", StringComparison.Ordinal)
+            && violation.Contains("non-positive-list member", StringComparison.Ordinal));
+    }
+
+    /// <summary>Round-5 regression: process-global encoding registration is composition-root power, never adapter surface.</summary>
+    [Fact]
+    public void Scan_DetectsEncodingRegisterProviderProcessGlobalHook()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.EncodingRegisterProviderProbe");
+        Assert.Contains(violations, violation =>
+            violation.Contains("RegisterProvider", StringComparison.Ordinal));
+    }
+
+    /// <summary>Round-5 regression: retyping the shared gateway into IDisposable ownership is forbidden even though IDisposable itself stays positive for parsing resources.</summary>
+    [Fact]
+    public void Scan_DetectsCastToIDisposableGatewayDisposal()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.GatewayDisposableCastProbe");
+        Assert.Contains(violations, violation => violation.Contains("cast to System.IDisposable", StringComparison.Ordinal));
+    }
 }
