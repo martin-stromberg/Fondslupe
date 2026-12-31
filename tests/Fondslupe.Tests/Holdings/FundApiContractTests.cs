@@ -41,6 +41,7 @@ public sealed class FundApiContractTests
         Assert.Equal(JsonValueKind.Null, json.GetProperty("positions").ValueKind);
         Assert.False(json.GetProperty("retrieval").GetProperty("issuerRequestTriggered").GetBoolean());
         Assert.False(json.GetProperty("retrieval").GetProperty("backgroundJobQueued").GetBoolean());
+        Assert.Equal("disabled-no-retrieval-pipeline", json.GetProperty("retrieval").GetProperty("mode").GetString());
         Assert.False(json.GetProperty("holdingsAvailable").GetBoolean());
         Assert.DoesNotContain("available", json.GetProperty("state").GetString(), StringComparison.OrdinalIgnoreCase);
 

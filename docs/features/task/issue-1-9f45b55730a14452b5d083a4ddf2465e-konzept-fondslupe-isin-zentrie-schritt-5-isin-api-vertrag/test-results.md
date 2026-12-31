@@ -64,7 +64,7 @@ Zusätzlich war der spätere Lifecycle-Artefaktstand `7f18256` im Lauf **`529600
 | unbekannte gültige ISIN registriert genau einmal | `UnknownValidIsin_IsRegisteredOnceAndReturnsPendingWithoutInventedData` | Bestanden: `200`, `pending`, `registered-no-retrieval-pipeline`, genau eine `funds`-Zeile, `support_state = pending` |
 | erfolgreiche Antworten nicht zwischenspeichern | Derselbe Test | Bestanden: `Cache-Control: no-store` auf `holdings` und `status` |
 | keine erfundenen Daten bei `pending` | Derselbe Test | Bestanden: `positions = null`, `snapshot/latestSnapshot = null`, `holdingsAvailable = false`, keine Snapshot-/Positions-/Validierungszeilen |
-| Retrieval-Offenlegung ehrlich | Derselbe Test und Zustandstests | Bestanden: `issuerRequestTriggered = false`, `backgroundJobQueued = false`, inerter Modus |
+| Retrieval-Offenlegung ehrlich | Derselbe Test und Zustandstests | Bestanden: `issuerRequestTriggered = false`, `backgroundJobQueued = false`, exakt `mode = disabled-no-retrieval-pipeline` |
 | nicht-vakuoses Hintergrund-Testdouble | Derselbe Test | Bestanden: dieselbe DI-Instanz, positive Zählerkontrolle, danach null Scheduling-Aufrufe über API |
 | parallele erste Registrierung | `RepeatedAndParallelRequests_RegisterExactlyOnceAndReturnConsistentPendingState` | Bestanden: 16 parallele erste Anfragen, eine Zeile, konsistente `pending`-Antworten |
 | wiederholte Groß-/Kleinschreibung | Derselbe Test | Bestanden: lowercase-Wiederholung liefert kanonische ISIN und kein Duplikat |
