@@ -4,8 +4,12 @@ on:
   push:
     branches:
       - staging
+      - projekt/fondslupe
 
 concurrency:
+  # All pre-release publishing is serialized across both branches: every run pushes
+  # git tags and semantic-release channel notes into the same repository, so parallel
+  # runs could race on the notes ref.
   group: staging-ci
   cancel-in-progress: false
 
@@ -120,6 +124,7 @@ jobs:
         run: node scripts/resolve-release-version.mjs
 
       - name: Generate release notes for update manifest
+        if: steps.resolve.outputs.skip != 'true'
         id: notes
         shell: pwsh
         env:
@@ -136,10 +141,12 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value $delimiter
 
       - name: Build release packages
+        if: steps.resolve.outputs.skip != 'true'
         shell: pwsh
         run: ./scripts/Build-ReleasePackages.ps1 -Version "${{ steps.resolve.outputs.version }}" -UpdateChannel "prerelease"
 
       - name: Generate update manifest
+        if: steps.resolve.outputs.skip != 'true'
         env:
           RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
           RELEASE_NOTES: ${{ steps.notes.outputs.notes }}
@@ -150,9 +157,11 @@ jobs:
         run: node scripts/generate-update-manifest.mjs
 
       - name: Validate update manifest against JSON Schema
+        if: steps.resolve.outputs.skip != 'true'
         run: node scripts/validate-update-manifest-schema.mjs artifacts/update.json scripts/update-manifest.schema.json
 
       - name: Publish pre-release
+        if: steps.resolve.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ steps.resolve.outputs.version }}

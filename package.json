@@ -6,7 +6,7 @@
   },
   "scripts": {
     "release": "semantic-release",
-    "test:release": "node --test scripts/generate-update-manifest.test.mjs scripts/validate-release-metadata.test.mjs scripts/resolve-release-version.test.mjs"
+    "test:release": "node --test scripts/generate-update-manifest.test.mjs scripts/validate-release-metadata.test.mjs scripts/resolve-release-version.test.mjs scripts/release-chain-versioning.test.mjs"
   },
   "devDependencies": {
     "@semantic-release/commit-analyzer": "13.0.1",
