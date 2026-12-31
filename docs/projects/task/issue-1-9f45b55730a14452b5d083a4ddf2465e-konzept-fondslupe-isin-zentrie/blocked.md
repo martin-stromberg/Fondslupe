@@ -32,3 +32,7 @@ Die Korrektur ist kleinräumig umrissen: Log-Level-Konfiguration für `Microsoft
 a) Gezielte finale Korrektur autorisieren (kleinräumig, analog Schritt 2) mit fokussierter unabhängiger Verifikation nur dieses Punktes.
 b) Abweichung dokumentiert hinnehmen — Übergabe zum Owner-Merge mit registriertem Restpunkt.
 c) Andere Entscheidung.
+
+## Aufloesung (vom Orchestrator dokumentiert)
+
+Owner entschied Variante (a) mit Architekturwechsel zur Senken-Sanitization nach Erlaeuterung der Alternativen. Drei Korrekturiterationen auf quellbasierter Ebene (Regelchirurgie, Kategorie-Klemmung) waren von der unabhaengigen Verifikation jeweils widerlegt worden; die positionsbasierte Senken-Sanitization (Maskierung tokenfoermiger Zeichenketten am finalen Log-Ausgang, kategorie- und scope-unabhaengig) wurde implementiert und von der fokussierten unabhaengigen Verifikation am 2026-12-31 BESTAETIGT (final-verification-schritt-3.md: Urteil „Korrektur bestaetigt"). Verbleibende dokumentierte Restgrenzen: transformierte Deposition durch tokenkennende Akteure (z.B. Grossschreibungsvarianten — betrifft keine gueltigen Tokens) sowie Kanaele ausserhalb der ILogger-Pipeline (EventSource/W3C/externe Telemetrie, aktuell nicht aktiviert). Schritt 3 ist fachlich abgeschlossen, externe Verifikation (AK 3.15/3.16) ausstehend; Blockade aufgeloest.
