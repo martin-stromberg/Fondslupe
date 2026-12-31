@@ -102,8 +102,26 @@ internal static class OleCompoundDocumentReader
         var fat = BuildFat(document, sectorSize, fatSectorCount, firstDifatSector, difatSectorCount);
         var directoryBytes = ReadChain(document, fat, sectorSize, firstDirectorySector, null);
 
-        // The root entry holds the mini stream container for small streams.
+        // The root entry holds the mini stream container for small streams. Directory order is
+        // not guaranteed, so the root is resolved in a first pass before any stream is read —
+        // reading a mini-stream sector number through the regular FAT would silently yield
+        // wrong bytes.
         byte[]? miniStream = null;
+        for (var offset = 0; offset + DirectoryEntrySize <= directoryBytes.Length; offset += DirectoryEntrySize)
+        {
+            if (directoryBytes[offset + 66] == 5)
+            {
+                var rootStartSector = ReadUInt32(directoryBytes, offset + 116);
+                var rootStreamSize = ReadUInt32(directoryBytes, offset + 120);
+                if (rootStartSector != EndOfChain && rootStreamSize > 0)
+                {
+                    miniStream = ReadChain(document, fat, sectorSize, rootStartSector, rootStreamSize);
+                }
+
+                break;
+            }
+        }
+
         uint[]? miniFat = null;
         byte[]? result = null;
         for (var offset = 0; offset + DirectoryEntrySize <= directoryBytes.Length; offset += DirectoryEntrySize)
@@ -112,16 +130,6 @@ internal static class OleCompoundDocumentReader
             var entryType = directoryBytes[offset + 66];
             var startSector = ReadUInt32(directoryBytes, offset + 116);
             var streamSize = ReadUInt32(directoryBytes, offset + 120);
-
-            if (entryType == 5)
-            {
-                if (startSector != EndOfChain && streamSize > 0)
-                {
-                    miniStream = ReadChain(document, fat, sectorSize, startSector, streamSize);
-                }
-
-                continue;
-            }
 
             if (entryType != 2 || nameLength < 2)
             {
@@ -139,12 +147,17 @@ internal static class OleCompoundDocumentReader
                 throw Invalid("The OLE stream exceeds the bounded read size.");
             }
 
-            if (streamSize >= miniStreamCutoff || miniStream is null)
+            if (streamSize >= miniStreamCutoff)
             {
                 result = ReadChain(document, fat, sectorSize, startSector, streamSize);
             }
             else
             {
+                if (miniStream is null)
+                {
+                    throw Invalid("The OLE document keeps the workbook in a small-stream container that is missing or unreadable.");
+                }
+
                 if (miniFat is null)
                 {
                     miniFat = BuildMiniFat(document, fat, sectorSize, firstMiniFatSector, miniFatSectorCount);

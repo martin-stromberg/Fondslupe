@@ -199,7 +199,12 @@ Workbook-Stream; der längenpräfixierte BIFF-Recordscan verwirft jeden FORMULA-
 (`0x0006`/`0x0206`/`0x0406`). Der Scan läuft exakt dieselbe Recordkette wie ExcelDataReader
 selbst — eine für den Scan nicht mehr verfolgbare Kette scheitert auch den Reader, es gibt
 keinen Importpfad an der Prüfung vorbei. Strukturelle OLE-Fehler schlagen kontrolliert fehl
-(fail-closed), wie es der Reader ohnehin täte.
+(fail-closed), wie es der Reader ohnehin täte. Der Mini-Stream-Pfad
+(kleine Streams unterhalb der 4096-Byte-Grenze) wurde zusätzlich offline gegen eine
+synthetisch gebaute OLE-Datei mit Mini-Stream-Workbook verifiziert: Extraktion byte-exakt,
+FORMULA-Record erkannt; eine Verzeichnis-Reihenfolgenfalle (Root-Eintrag nicht zwingend vor
+Stream-Einträgen) wurde dabei gefunden und behoben — fehlende Mini-Stream-Struktur schlägt
+jetzt fail-closed statt falsch zu lesen.
 
 Positivanker gegen Überrejecting: Die 105 ISIN-/100 Land-Leerzellen des Originals sind
 verifiziert **echte Leerzellen** (xlrd ctype 0 = `XL_CELL_EMPTY` = kein Zellrecord, nicht
