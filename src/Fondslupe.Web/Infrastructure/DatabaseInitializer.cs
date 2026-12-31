@@ -61,7 +61,7 @@ public sealed class DatabaseInitializer
     /// <summary>Opens a new connection to the operational database.</summary>
     public SqliteConnection OpenConnection()
     {
-        return new SqliteConnection($"Data Source={GetDatabasePath()};Pooling=False");
+        return new SqliteConnection($"Data Source={GetDatabasePath()};Pooling=False;Foreign Keys=True");
     }
 
     private void ApplyMigrations(SqliteConnection connection)
@@ -153,6 +153,118 @@ public sealed class DatabaseInitializer
                 CREATE INDEX IF NOT EXISTS ix_client_audit_events_occurred ON client_audit_events (occurred_utc);
                 CREATE INDEX IF NOT EXISTS ix_client_audit_events_client ON client_audit_events (client_id, occurred_utc);
                 CREATE INDEX IF NOT EXISTS ix_clients_status ON clients (status);
+                """),
+            (4, "0004-snapshot-core", """
+                CREATE TABLE IF NOT EXISTS issuers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    issuer_key TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    display_name TEXT NOT NULL,
+                    support_state TEXT NOT NULL CHECK (support_state IN ('unknown', 'supported', 'unsupported')),
+                    created_utc TEXT NOT NULL,
+                    updated_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS funds (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    isin TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    issuer_id INTEGER NULL REFERENCES issuers(id),
+                    support_state TEXT NOT NULL CHECK (support_state IN ('pending', 'unsupported')),
+                    created_utc TEXT NOT NULL,
+                    unsupported_utc TEXT NULL,
+                    unsupported_reason TEXT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS fund_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fund_id INTEGER NOT NULL REFERENCES funds(id),
+                    issuer_reference_date TEXT NOT NULL,
+                    retrieved_utc TEXT NOT NULL,
+                    imported_utc TEXT NOT NULL,
+                    source_key TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    coverage_kind TEXT NOT NULL CHECK (coverage_kind IN ('full', 'partial')),
+                    coverage_profile TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    position_count INTEGER NOT NULL CHECK (position_count > 0),
+                    CHECK (
+                        (coverage_kind = 'full' AND coverage_profile = 'full')
+                        OR (coverage_kind = 'partial' AND length(trim(coverage_profile)) > 0 AND lower(trim(coverage_profile)) <> 'full')
+                    ),
+                    UNIQUE (fund_id, source_key, coverage_kind, coverage_profile, issuer_reference_date, content_hash)
+                );
+
+                CREATE TABLE IF NOT EXISTS snapshot_positions (
+                    snapshot_id INTEGER NOT NULL REFERENCES fund_snapshots(id) ON DELETE CASCADE,
+                    position_index INTEGER NOT NULL,
+                    position_isin TEXT NULL,
+                    name TEXT NULL,
+                    ticker TEXT NULL,
+                    weight_percent TEXT NOT NULL,
+                    country TEXT NULL,
+                    sector TEXT NULL,
+                    currency TEXT NULL,
+                    asset_class TEXT NULL,
+                    PRIMARY KEY (snapshot_id, position_index)
+                );
+
+                CREATE TABLE IF NOT EXISTS snapshot_validation_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_utc TEXT NOT NULL,
+                    fund_id INTEGER NOT NULL REFERENCES funds(id),
+                    source_key TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    coverage_kind TEXT NOT NULL,
+                    coverage_profile TEXT NOT NULL,
+                    issuer_reference_date TEXT NULL,
+                    outcome TEXT NOT NULL CHECK (outcome IN ('accepted', 'rejected')),
+                    violation_code TEXT NULL,
+                    message TEXT NOT NULL,
+                    metrics_json TEXT NOT NULL,
+                    snapshot_id INTEGER NULL REFERENCES fund_snapshots(id)
+                );
+
+                CREATE TRIGGER IF NOT EXISTS trg_fund_snapshots_append_only_update
+                BEFORE UPDATE ON fund_snapshots
+                BEGIN
+                    SELECT RAISE(ABORT, 'fund_snapshots is append-only');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_fund_snapshots_append_only_delete
+                BEFORE DELETE ON fund_snapshots
+                BEGIN
+                    SELECT RAISE(ABORT, 'fund_snapshots is append-only');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_snapshot_positions_append_only_update
+                BEFORE UPDATE ON snapshot_positions
+                BEGIN
+                    SELECT RAISE(ABORT, 'snapshot_positions is append-only');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_snapshot_positions_append_only_delete
+                BEFORE DELETE ON snapshot_positions
+                BEGIN
+                    SELECT RAISE(ABORT, 'snapshot_positions is append-only');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_snapshot_validation_events_append_only_update
+                BEFORE UPDATE ON snapshot_validation_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'snapshot_validation_events is append-only');
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS trg_snapshot_validation_events_append_only_delete
+                BEFORE DELETE ON snapshot_validation_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'snapshot_validation_events is append-only');
+                END;
+
+                CREATE INDEX IF NOT EXISTS ix_fund_snapshots_fund ON fund_snapshots (fund_id, id);
+                CREATE INDEX IF NOT EXISTS ix_fund_snapshots_row_rule_full ON fund_snapshots (fund_id, coverage_kind, coverage_profile, id);
+                CREATE INDEX IF NOT EXISTS ix_fund_snapshots_row_rule_partial ON fund_snapshots (fund_id, source_key, coverage_kind, coverage_profile, id);
+                CREATE INDEX IF NOT EXISTS ix_snapshot_validation_events_fund ON snapshot_validation_events (fund_id, id);
+                CREATE INDEX IF NOT EXISTS ix_snapshot_validation_events_outcome ON snapshot_validation_events (outcome, occurred_utc);
+                CREATE INDEX IF NOT EXISTS ix_issuers_support_state ON issuers (support_state);
                 """),
         };
 

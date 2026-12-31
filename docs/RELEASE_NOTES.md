@@ -4,6 +4,58 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 4: Snapshot-, Validierungs- und Zustandskern
+
+### Neu
+
+- **Append-only-Holdings-Historie:** SQLite-Migration für Emittenten, Fonds,
+  validierte Snapshots, Positionen und Validierungsereignisse. Gültige Snapshots werden
+  nicht überschrieben; Updates und Deletes der Snapshot-, Positions- und
+  Validierungstabellen werden zusätzlich durch Datenbank-Trigger abgelehnt.
+- **Vollständige Snapshot-Provenienz:** Jeder gültige Bestand enthält Emittenten-Stichtag,
+  Abruf- und Importzeitpunkt, Quellenschlüssel/Quellen-URL, kanonischen Voll- oder
+  Teildeckungsausweis, Positionsanzahl und Inhaltshash. Positionen behalten ihre
+  Quellreihenfolge sowie — soweit geliefert — ISIN, Name, Ticker, Gewicht, Land, Sektor,
+  Währung und Asset-Klasse; fehlende optionale Angaben bleiben leer.
+- **Idempotente Wiederholverarbeitung:** Exakt gleiche fachliche Quellinhalte erzeugen
+  kein zweites Snapshot, werden aber als erfolgreiche Validierung protokolliert und
+  zählen als Erneuerungslauf. Geänderte Quelldaten erzeugen einen neuen Snapshot, ohne
+  die frühere Historie zu verändern.
+- **Pflichtvalidierung:** Leere Positionslisten, fehlende Quelle, zukünftige oder zu alte
+  Emittenten-Stichtage, Gewichtssummen außerhalb der inklusiven Volldeckungsgrenzen
+  98–102 % und verdächtige Zeilenzahländerungen werden verworfen. Verwerfungen sind als
+  maschinell lesbare Validierungsereignisse mit Verletzungscode und Metrik-JSON sichtbar.
+- **Deterministische 50-%-Zeilenregel:** Die Entscheidung nutzt exakt die ganzzahlige
+  Ungleichung `2 × abs(neu − referenz) > referenz`; nur die Anzeige wird auf zwei
+  Nachkommastellen gerundet. Beim ersten validen Snapshot entfällt die Regel mangels
+  Basis, exakt 50 % ist zulässig, streng mehr als 50 % wird als
+  `suspicious-row-count-change` abgelehnt. Teildeckung vergleicht nur innerhalb derselben
+  Quelle und desselben Teildeckungsprofils.
+- **Explizite Datenwahrheitszustände:** `pending`, `available`, `unsupported` und
+  `stale` werden aus persistenten Fakten abgeleitet. `stale` entsteht frühestens an der
+  konfigurierten 72-Stunden-Grenze ohne erfolgreichen validierten Erneuerungslauf, nicht
+  bereits bei einem einzelnen Validierungsfehler.
+- **Atomare Importe:** Jeder Import läuft in einer unmittelbaren SQLite-Transaktion.
+  Datenbankfehler oder ein Prozessabbruch vor dem Commit hinterlassen keinen halb
+  geschriebenen gültigen Snapshot; verworfene Bestände ersetzen den letzten gültigen
+  Stand nicht.
+- **Konfigurierbare Schwellen mit Abnahme-Defaults:**
+  `Fondslupe:SnapshotValidation` enthält standardmäßig 98/102 %, 10 Kalendertage und
+  72 Stunden. Ungültige Werte schlagen früh fehl.
+
+### Bewusste Grenze dieses Milestones
+
+Der Kern ist intern. Es existieren noch keine öffentliche ISIN-API, keine
+Emittentenadapter, kein Lazy-Loading und kein Tageslauf; deshalb entstehen allein durch
+den Anwendungsbetrieb noch keine echten Bestände.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Reale Aktualisierung der bereitgestellten Testinstanz auf diesen Schrittstand nach dem
+  Owner-Merge.
+- Reales Kalendergatter des späteren automatischen Tageslaufs; dieses ist ausdrücklich
+  den Aktualisierungsschritten beziehungsweise der Endverifikation vorbehalten.
+
 ## Unveröffentlicht — Schritt 3: Einheitliche Client-Sicherheit, CLI-Provisionierung und Updatezugang
 
 ### Neu

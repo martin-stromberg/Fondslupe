@@ -214,7 +214,16 @@ sind im Code oder in diesem Repository fest einprogrammiert.
 | `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
 | `Fondslupe:Update:HealthUrl` | absolute URL, die das Self-Update nach dem Neustart prüft; bei IIS auf die reale Site-/Loopback-Bindung einstellen | `http://127.0.0.1:<Fondslupe:Port oder 5080>/health` |
 | `Fondslupe:Update:HealthProbeAttempts` | Anzahl der Gesundheitsprüfungen nach dem Neustart (1–30; zwei Sekunden Wartezeit plus bis zu fünf Sekunden Zeitüberschreitung je Versuch) | `30` |
+| `Fondslupe:SnapshotValidation:FullCoverageMinimumWeightPercent` | untere inklusive Gewichtssummen-Schwelle für validierte Volldeckung | `98` |
+| `Fondslupe:SnapshotValidation:FullCoverageMaximumWeightPercent` | obere inklusive Gewichtssummen-Schwelle für validierte Volldeckung | `102` |
+| `Fondslupe:SnapshotValidation:ReferenceDataMaximumAgeDays` | maximales Kalenderalter des Emittenten-Stichtags bei der Snapshot-Validierung | `10` |
+| `Fondslupe:SnapshotValidation:StaleAfterHours` | Stunden ohne erfolgreichen validierten Erneuerungslauf bis zum Zustand `stale` | `72` |
 | `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter; bewusst oberhalb des begrenzten Health-/Backend-Wartefensters mit Reserve für den rollbacksicheren Austausch | `600` |
+
+Die Snapshot-Validierungsschwellen gehören zum internen Kern ab Schritt 4. Sie verändern
+kein öffentliches Abfrageverhalten in diesem Milestone, weil noch keine ISIN-API und keine
+Emittentenanbindung existieren; sie müssen dennoch betrieblich konsistent konfiguriert
+sein, damit spätere Adapter denselben validierten Datenkern nutzen.
 
 Die Release-Quelle ist bewusst nicht frei umschaltbar: Sie ist auf die GitHub-Releases des
 kanonischen Fondslupe-Repositorys festgelegt; abweichende Owner-/Repository-Werte werden
