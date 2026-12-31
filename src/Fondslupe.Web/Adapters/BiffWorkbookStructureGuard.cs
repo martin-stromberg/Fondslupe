@@ -135,7 +135,16 @@ internal static class OleCompoundDocumentReader
             miniStream = ReadChain(document, fat, sectorSize, rootStartSector, rootStreamSize);
         }
 
+        // ExcelDataReader walks the mini-FAT while opening the compound document, even when the
+        // selected workbook is a regular stream. Validate that chain eagerly as well; otherwise a
+        // cyclic or length-mismatched mini-FAT could pass this guard and offload an unbounded
+        // parser differential/CPU cost into the downstream reader.
         uint[]? miniFat = null;
+        if (firstMiniFatSector != EndOfChain || miniFatSectorCount > 0)
+        {
+            miniFat = BuildMiniFat(document, fat, sectorSize, firstMiniFatSector, miniFatSectorCount);
+        }
+
         byte[]? result = null;
         var acceptedStreamCount = 0;
         for (var offset = 0; offset + DirectoryEntrySize <= directoryBytes.Length; offset += DirectoryEntrySize)
@@ -155,7 +164,10 @@ internal static class OleCompoundDocumentReader
                 continue;
             }
 
-            if (nameLength is > 64 || (nameLength & 1) != 0)
+            if (nameLength is > 64
+                || (nameLength & 1) != 0
+                || directoryBytes[offset + nameLength - 2] != 0
+                || directoryBytes[offset + nameLength - 1] != 0)
             {
                 throw Invalid("The OLE directory contains a malformed stream name.");
             }

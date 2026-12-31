@@ -353,6 +353,31 @@ public sealed class HsbcHoldingsAdapterTests
     }
 
     /// <summary>
+    /// Directory names are null-terminated in valid CFB, but ExcelDataReader decodes exactly the
+    /// declared byte count without requiring that terminator. A length-16 non-terminated
+    /// Workbook name therefore still matches the reader while a subtraction-based guard would
+    /// decode only seven characters, skip the formula-bearing first entry and scan the neutral
+    /// duplicate. Malformed names must be corruption, never a skipped selection candidate.
+    /// </summary>
+    [Fact]
+    public async Task UnterminatedWorkbookDirectoryName_FailsClosedInsteadOfBeingSkipped()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        var directorySector = (int)BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(48, 4));
+        var firstWorkbookEntryOffset = 512 + (directorySector * 512) + 128;
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(firstWorkbookEntryOffset + 64, 2), 16);
+        Assert.Equal("Workbook", Encoding.Unicode.GetString(probe, firstWorkbookEntryOffset, 16));
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("malformed stream name", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
     /// Exact final-acceptance amplification shape: 4608 bytes total, 4096-byte sectors, a
     /// maximal FAT sector count and a DIFAT self-loop/repeated sector references. The old reader
     /// multiplied one physical sector into roughly a billion FAT entries before any controlled
@@ -377,6 +402,29 @@ public sealed class HsbcHoldingsAdapterTests
         Assert.Contains("physically contains", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.True(elapsed < TimeSpan.FromSeconds(2), $"DIFAT probe took too long: {elapsed}");
         Assert.True(allocated < 16 * 1024 * 1024, $"DIFAT probe allocated {allocated} bytes before failing");
+    }
+
+    /// <summary>
+    /// ExcelDataReader walks the mini-FAT while opening the compound document even when the
+    /// selected workbook is a regular stream. The guard therefore validates an existing mini-FAT
+    /// eagerly; a cyclic mini-FAT must not reach the downstream reader as a parser-cost differential.
+    /// </summary>
+    [Fact]
+    public async Task CyclicMiniFatInRegularWorkbookFile_FailsBeforeDownstreamReader()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(60, 4), 416); // first mini-FAT sector
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(64, 4), 1); // one mini-FAT sector
+        var fatEntry416Offset = 512 + (428 * 512) + ((416 - 384) * 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(fatEntry416Offset, 4), 416); // self-cycle
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("sector chain is broken or cyclic", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
     }
 
     private static int CountByteSequence(byte[] bytes, byte[] sequence)

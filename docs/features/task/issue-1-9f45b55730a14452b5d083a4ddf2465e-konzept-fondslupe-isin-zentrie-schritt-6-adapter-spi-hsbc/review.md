@@ -375,7 +375,10 @@ werden verzeichnisweit über alle Verzeichnisobjekte gezählt. Bereits ein zweit
 linearer Reihenfolge steht — ist ein kontrollierter `invalid-format`-Fehler. Ein akzeptiert
 benanntes Nicht-Streamobjekt und ein Verzeichnis ohne führende einzelne Root werden ebenfalls
 verworfen, weil ExcelDataReader den ersten linearen Namenstreffer ohne Objekttypprüfung und den
-ersten Verzeichnisslot als Root verwendet. Es gibt kein „letzter Treffer gewinnt" und keine
+ersten Verzeichnisslot als Root verwendet. Ebenso sind nicht null-terminierte oder sonst
+malformede Verzeichnisnamen Korruption: ExcelDataReader dekodiert die deklarierte Länge ohne
+Terminatoreprüfung, während ein tolerant übersetzender Guard denselben Kandidaten sonst
+versehentlich überspringen und ein neutrales Duplikat scannen könnte. Es gibt kein „letzter Treffer gewinnt" und keine
 abweichende Mini-Stream-Auswahl mehr. Bei genau einem eindeutigen Streamobjekt deckt sich die
 Auswahl mit der produktiv verwendeten ExcelDataReader-Auswahl.
 
@@ -393,9 +396,9 @@ SHA-256 `7a7db8c8d72d206c556772a699fce0710672f132f308c04f983c20edf67c3d57`; repr
   Duplikat-Fail-close also nicht vakuum;
 - Produktivtest `DuplicateWorkbookDirectoryEntry_FailsClosedInsteadOfScanningTheOrphanedNeutralStream`:
   kontrolliertes `invalid-format` mit Duplikatdiagnose, exakt ein Gateway-Abruf, kein Import;
-- ergänzende Selektionsregressionen: ein speichergetypter Workbook-Eintrag und ein Verzeichnis
-  ohne führende Root werden fail-closed verworfen, statt eine andere Stream-/Mini-Stream-Sicht
-  als ExcelDataReader zu erzeugen.
+- ergänzende Selektionsregressionen: ein speichergetypter Workbook-Eintrag, ein Verzeichnis ohne
+  führende Root und ein nicht null-terminierter Workbook-Name werden fail-closed verworfen, statt
+  eine andere Stream-/Mini-Stream-Sicht als ExcelDataReader zu erzeugen.
 
 ## Abweichung 2 (DIFAT/FAT-Speicher-Amplifikation)
 
@@ -412,13 +415,16 @@ Umsetzung am selben Guard:
   Strukturprüfungen als fest dimensioniertes Array;
 - reguläre Ketten und Mini-Ketten benutzen jetzt Visited-Mengen: Der erste bereits gesehene Sektor
   bricht ab, sodass selbst zyklische FAT-Inhalte keine wiederholte Ausgabe aufblasen können;
-- die Mini-FAT-Länge muss exakt ihrer deklarierten Sektorzahl entsprechen.
+- die Mini-FAT-Länge muss exakt ihrer deklarierten Sektorzahl entsprechen; eine vorhandene
+  Mini-FAT wird bereits vor der Workbook-Auswahl validiert, weil ExcelDataReader sie beim
+  Containeröffnen auch dann läuft, wenn der Workbook-Stream regulär ist.
 
 Regression `DifatSelfLoopAmplificationProbe_FailsBeforeAllocationGrowth` benutzt die Prüferform:
 4608 Bytes, 4096-Byte-Sektoren, maximale FAT-Sektorzahl, DIFAT-Self-loop und wiederholte Referenzen.
 Der Test erwartet nicht nur irgendeine äußere Fehlerhülle, sondern die frühe physikalische
 Strukturdiagnose plus harte Laufzeit- (`<2s`) und per-Thread-Allocationsgrenze (`<16MiB`). Der
-gemessene gefilterte Lauf der zentralen OLE-Regressionen lag bei etwa 40 ms.
+gemessene gefilterte Lauf der zentralen OLE-Regressionen lag bei etwa 40 ms; die zyklische
+Mini-FAT-Regression liegt bei etwa 20 ms.
 
 ## Abweichung 3 (Metadatenscan assemblyweit, generische Argumente, Positivliste)
 
