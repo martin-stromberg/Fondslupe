@@ -284,8 +284,14 @@ public sealed class AdapterMetadataScanTests
             .ToHashSet(StringComparer.Ordinal);
         var curated = AdapterMetadataScan.PositiveExternalInventoryNames.ToHashSet(StringComparer.Ordinal);
 
-        var unusedCuratedEntries = curated.Except(observed).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        var configurationDependentEntries = AdapterMetadataScan.ConfigurationDependentPositiveInventoryNames.ToHashSet(StringComparer.Ordinal);
+        var unusedCuratedEntries = curated
+            .Except(observed)
+            .Except(configurationDependentEntries)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
         var uncataloguedObservedEntries = observed.Except(curated).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Assert.Empty(configurationDependentEntries.Except(curated));
         Assert.True(unusedCuratedEntries.Length == 0, "Unused positive-inventory entries: " + string.Join(", ", unusedCuratedEntries));
         Assert.True(uncataloguedObservedEntries.Length == 0, "Observed but uncatalogued external entries: " + string.Join(", ", uncataloguedObservedEntries));
     }

@@ -201,7 +201,8 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 
 | Prüfung | Ergebnis |
 |---|---|
-| `dotnet test Fondslupe.slnx --nologo --no-restore` | **325/325 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --nologo --no-restore` (Debug) | **325/325 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --configuration Release --nologo --no-restore` | **325/325 bestanden**, 0 Fehler, 0 übersprungen |
 | `npm run test:release` | **33/33 bestanden** |
 | `dotnet format Fondslupe.slnx --verify-no-changes --no-restore` | **sauber**, Exit 0 |
 | `git diff --check` | **sauber**, Exit 0 |
@@ -214,7 +215,7 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 | `Scan_FollowsTransitiveOwnHelperOutsideAdapterNamespace` | die gleiche Fassade wird erkannt, wenn sie nur in einem eigenen Hilfetyp außerhalb des Adapter-Namespace referenziert ist |
 | `AdapterScan_RootsIndirectSpiImplementationsAndScansTheirTransitiveHull` | eine konkrete Probe implementiert die Adapter-SPI nur über eine abgeleitete Schnittstelle; sie bleibt dennoch Scanwurzel und ihre Cross-Namespace-Hülle wird geprüft |
 | `Scan_DetectsNonInventoryMemberOnMemberControlledPositiveType` | `Uri.IsFile` ist auf dem an sich freigegebenen passiven `Uri`-Typ ein member-level-Befund |
-| `PositiveInventory_IsExactForLegitimateAdapterHull` | bidirektionale Exaktheit: keine ungenutzten kuratierten Typen und keine beobachteten externen Typen ohne Kuratierung |
+| `PositiveInventory_IsExactForLegitimateAdapterHull` | bidirektionale Exaktheit in beiden Buildkonfigurationen: keine ungenutzten kuratierten Typen außer den drei explizit inventarisierten Debug-only-Compilerannotationen und keine beobachteten externen Typen ohne Kuratierung |
 | `PositiveInventory_MemberControlledTypesMatchTheirMemberInventory` | keine member-kontrollierte Type ohne Memberinventar und kein verwaistes Memberinventar |
 
 ### Positivlisten-Inventur

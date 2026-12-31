@@ -713,8 +713,11 @@ unverändert greifen. Die Konsistenz zwischen Markierung und Memberinventar ist 
 Die Liste ist außerdem **exakt**, nicht nur ausreichend: `PositiveInventory_IsExactForLegitimateAdapterHull`
 vergleicht die kuratierten Einträge mit den tatsächlich im Produktivadapter-Hull plus legitimer
 Gateway-only-Probehülle beobachteten externen Typen in beiden Richtungen. Ungenutzte Bequemlichkeits-
-einträge werden ebenso rot wie fehlende Freigaben. Dadurch ist jede künftige Erweiterung ein sichtbares,
-bewusstes Review-Ereignis und keine stillschweigende Aufweichung.
+einträge werden ebenso rot wie fehlende Freigaben. Die einzige explizit inventarisierte Konfigurationsdifferenz
+sind drei compilererzeugte Debug-Annotationen (`DebuggerBrowsable*`, `DebuggerStepThrough`), die im
+Release-Compileroutput nicht emittiert werden; sie bilden die dokumentierte Debug/Release-Union statt einer
+stillen Hintertür. Dadurch ist jede künftige Erweiterung ein sichtbares, bewusstes Review-Ereignis und keine
+stillschweigende Aufweichung.
 
 ### Schichtung mit den bisherigen Verboten
 

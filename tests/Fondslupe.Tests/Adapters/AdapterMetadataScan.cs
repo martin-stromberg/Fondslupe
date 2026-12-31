@@ -160,6 +160,19 @@ internal static class AdapterMetadataScan
     internal static IReadOnlyList<string> PositiveExternalInventoryNames
         => PositiveExternalTypes.Select(surface => surface.FullName).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
+    // These compiler-generated debugging annotations are part of the positive union inventory, but
+    // the C# compiler emits them only in Debug metadata. They are the single explicit configuration
+    // delta; every other positive entry must be observed in whichever configuration is under test.
+    private static readonly HashSet<string> ConfigurationDependentPositiveTypeNames = new(StringComparer.Ordinal)
+    {
+        "System.Diagnostics.DebuggerBrowsableAttribute",
+        "System.Diagnostics.DebuggerBrowsableState",
+        "System.Diagnostics.DebuggerStepThroughAttribute",
+    };
+
+    internal static IReadOnlyList<string> ConfigurationDependentPositiveInventoryNames
+        => ConfigurationDependentPositiveTypeNames.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+
     internal static IReadOnlyList<string> MemberControlledPositiveTypeNames
         => PositiveExternalTypes.Where(surface => surface.MemberControlled).Select(surface => surface.FullName).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
