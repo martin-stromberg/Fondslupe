@@ -36,6 +36,8 @@ builder.Services.AddRazorComponents()
 builder.Services.AddSingleton<DatabaseInitializer>();
 builder.Services.AddSingleton(SnapshotValidationOptions.Load(builder.Configuration));
 builder.Services.AddSingleton<HoldingsSnapshotService>();
+builder.Services.AddSingleton<IFundInitialRetrievalScheduler, DisabledFundInitialRetrievalScheduler>();
+builder.Services.AddSingleton<FundContractService>();
 builder.Services.AddSingleton<ClientSecurityStore>();
 builder.Services.AddSingleton<DatabaseBackupService>();
 builder.Services.AddSingleton<UpdateHistoryStore>();
@@ -169,6 +171,7 @@ app.Use(async (context, next) =>
     }
 });
 
+app.MapFondslupeFundApi();
 app.MapFondslupeUpdateApi();
 app.MapMcp("/mcp");
 

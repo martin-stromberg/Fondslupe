@@ -6,10 +6,16 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
-if (args.Length != 2 || !int.TryParse(args[1], out var positionCount) || positionCount <= 0)
+var registrationProbe = args.Length == 3 && string.Equals(args[1], "register", StringComparison.Ordinal);
+var positionCount = 0;
+if (!registrationProbe)
 {
-    Console.Error.WriteLine("Usage: Fondslupe.SnapshotCrashProbe <data-directory> <position-count>");
-    return 2;
+    if (args.Length != 2 || !int.TryParse(args[1], out positionCount) || positionCount <= 0)
+    {
+        Console.Error.WriteLine("Usage: Fondslupe.SnapshotCrashProbe <data-directory> <position-count>");
+        Console.Error.WriteLine("       Fondslupe.SnapshotCrashProbe <data-directory> register <isin>");
+        return 2;
+    }
 }
 
 try
@@ -20,6 +26,17 @@ try
     var initializer = new DatabaseInitializer(configuration, new ProbeEnvironment(), NullLogger<DatabaseInitializer>.Instance);
     initializer.Initialize();
     var service = new HoldingsSnapshotService(initializer, new SnapshotValidationOptions(), TimeProvider.System);
+    if (registrationProbe)
+    {
+        service.EnsureFund(args[2]);
+        Console.WriteLine("REGISTERED");
+        Console.Out.Flush();
+        // Stay alive after the committed registration so the parent test can kill the process
+        // at exactly this post-commit boundary. SQLite durability must not depend on orderly disposal.
+        Thread.Sleep(Timeout.Infinite);
+        return 0;
+    }
+
     var now = DateTimeOffset.UtcNow;
     var positions = Enumerable.Range(0, positionCount)
         .Select(index => new HoldingPosition(null, null, null, 17.25m, null, null, null, null))
