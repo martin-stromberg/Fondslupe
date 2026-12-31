@@ -4,6 +4,53 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 6: Adapter-SPI und HSBC-Verifikationsadapter
+
+### Neu
+
+- **Adapter-Plugin-Architektur:** `IIssuerHoldingsAdapter`-SPI mit maschinell lesbarer
+  Selbstbeschreibung (Adaptername, Emittenten-Schlüssel/Anzeigename, Quellentyp, Quellen-URL,
+  Deckungsart, Adapterversion) unter `src/Fondslupe.Web/Adapters/`.
+- **Einzige Emittenten-Egress-Gateway-Stelle:** `HttpIssuerEgressGateway` ist der einzige
+  Produktivort mit direktem HTTP-Client — HTTPS ohne Userinfo, keine Redirects, keine Retries,
+  32-MiB-Antwortbegrenzung, prozessweite Serialisierung gegen parallele Massenabfragen und
+  Protokollierung von Start, Status, Bytes und Dauer jedes Abrufs.
+- **HSBC-Verifikationsadapter:** Normalisiert das real aufgezeichnete HSBC-XLS für
+  `IE00B4X9L533` vollständig (1290 Positionen, Stichtag 2026-12-09) in das einheitliche
+  Positionsmodell. Ticker, Sektor und Asset-Klasse werden von HSBC nicht geliefert und bleiben
+  durchgehend leer; positionsweise fehlende ISIN-/Länderangaben bleiben ebenfalls leer.
+- **Emittentenerkennung ohne Schätzung:** Der Resolver wählt nur Adapter, die eine ISIN
+  ausdrücklich unterstützen; unbekannte Emittenten werden ohne Netzaufruf `unsupported`,
+  Mehrdeutigkeit ist ein fail-closed-Konfigurationsfehler.
+- **Kontrollierte Fehler statt Teilschätzungen:** `invalid-format`, `changed-columns`,
+  `missing-reference-date`, `empty-table`, `http-error-status`, `egress-timeout` und weitere
+  stabile Fehlercodes; jeder Fehler erzeugt höchstens einen Gateway-Abruf und verändert
+  vorhandene gültige Snapshots nie.
+- **Kopfloser Ausführungspfad:** `IssuerAdapterRetrievalService` ist produktiv verdrahtet,
+  protokolliert Auslösung und Ergebnis und übergibt an die Pflichtvalidierung/append-only-
+  Persistenz. Die Aktivierung über Lazy-Loading bleibt Schritt 7 vorbehalten.
+- **Statischer Architekturscan:** Konventionstests weisen nach, dass keine Adapterdatei neben
+  dem Gateway eigene Netzclients, Sockets oder Prozess-Downloads aufbaut.
+- **Fixture mit dokumentierter Herkunft:** Original-XLS mit Provenienz-JSON (Quell-URL,
+  Aufzeichnungszeitpunkt, HTTP-Status, SHA-256) sowie mechanisch abgeleitete, deklariert
+  mutierte Strukturfixtures; automatisierte Tests sind vollständig netzunabhängig.
+- **Geprüfte Community-Referenz:** `ucits-etf-issuer-holdings` (MIT) dokumentiert bewertet —
+  Konzeptübernahme (einheitliches Modell, Provenienz, `null` statt Schätzung, Fixture-Tests),
+  begründete Nichtübernahme von Emittenten-Durchprobieren, Stale-Cache/Retry und
+  Normalisierungserfindungen; keine Abhängigkeit, keine Codeübernahme.
+
+### Bewusste Grenze dieses Milestones
+
+Der Adapter ist ein Verifikationsadapter für genau eine explizit belegte ISIN. Lazy-Loading,
+Tageslauf und weitere Emittenten folgen in späteren Schritten; die reale Live-Verifikation
+gegen HSBC auf der Testinstanz ist externer Restnachweis.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Reale einmalige HSBC-Verifikation auf der Testinstanz nach dem Owner-Merge: ein einzelner
+  bewusster Abruf über die Gateway-Stelle mit Beobachtung von Erreichbarkeit/Bot-Schutz-Lage,
+  Format und Stichtagsfrische sowie Nachweis, dass keine Mehrfach- oder Massenabfragen entstehen.
+
 ## Unveröffentlicht — Schritt 5: ISIN-API-Vertrag ohne echte Emittentenabrufe
 
 ### Neu

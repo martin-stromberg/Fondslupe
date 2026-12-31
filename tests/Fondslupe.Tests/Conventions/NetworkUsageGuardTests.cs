@@ -61,8 +61,11 @@ public sealed class NetworkUsageGuardTests
 
         foreach (var file in EnumerateCSharpSources(root, "src", "tests"))
         {
-            // The guard itself must name the patterns - it is the single allowed location.
-            if (file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal))
+            // The guard itself must name the patterns - it is the single allowed test location.
+            // HttpIssuerEgressGateway.cs is the single production network location: the one egress
+            // gateway through which every issuer adapter retrieval must pass (AK 6.7).
+            if (file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal)
+                || file.EndsWith("HttpIssuerEgressGateway.cs", StringComparison.Ordinal))
             {
                 continue;
             }

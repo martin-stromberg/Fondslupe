@@ -13,18 +13,18 @@ Branch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-ze
 | [x] | 5a | Offene Punkte/Scope-Ausschlüsse: keine unbestätigten offenen Punkte; Ausschlüsse projektplangegeben | `plan.md` |
 | [x] | 5b | Plan gegen Anforderung und Testbedarf prüfen | `plan-check.md` |
 | [x] | 5c | Planungscommit | – |
-| [ ] | 6 | Implementierung | Codeänderungen |
-| [ ] | 7 | Plan-Review / eigenes Endreview | `review.md` |
-| [ ] | 8 | Usability-Review (keine UI-Änderung erwartet) | `review-usability.md` |
-| [ ] | 9 | Code-Review mit Integritätsrandfällen | `review-code.md` |
-| [ ] | 9b | Lizenzprüfung der Abhängigkeiten | `license-check.md` |
-| [ ] | 10 | Tests ausführen inklusive Coverage und realer lokaler SQLite-/DI-Abnahme | `test-results.md` |
-| [ ] | – | Iteration oder Abschluss entscheiden | – |
-| [ ] | 12 | Dokumentation erstellen | `docs/help/` |
-| [ ] | 12b | README aktualisieren | `README.md` |
-| [ ] | 12c | Release Notes aktualisieren | `docs/RELEASE_NOTES.md` |
-| [ ] | – | Abschließendes Code-Review einschließlich Strukturprüfung des endgültigen Diffs | `review-code.md` |
-| [ ] | – | Feature-Verzeichnis projektspezifisch zur Übergabe behalten (keine Löschung) | – |
+| [x] | 6 | Implementierung | Codeänderungen |
+| [x] | 7 | Plan-Review / eigenes Endreview | `review.md` |
+| [x] | 8 | Usability-Review (keine UI-Änderung erwartet) | `review-usability.md` |
+| [x] | 9 | Code-Review mit Integritätsrandfällen | `review-code.md` |
+| [x] | 9b | Lizenzprüfung der Abhängigkeiten | `license-check.md` |
+| [x] | 10 | Tests ausführen inklusive Coverage und realer lokaler SQLite-/DI-Abnahme | `test-results.md` |
+| [x] | – | Iteration oder Abschluss entscheiden: Abschluss ohne Iterationsbedarf | – |
+| [x] | 12 | Dokumentation erstellen | `docs/help/` |
+| [x] | 12b | README aktualisieren | `README.md` |
+| [x] | 12c | Release Notes aktualisieren | `docs/RELEASE_NOTES.md` |
+| [x] | – | Abschließendes Code-Review einschließlich Strukturprüfung des endgültigen Diffs | `review-code.md` |
+| [x] | – | Feature-Verzeichnis projektspezifisch zur Übergabe behalten (keine Löschung) | – |
 | [ ] | – | Commit durchführen, pushen und Draft-PR überwachen | – |
 
 Hinweis: Dieser Lauf erzeugt bewusst keine Abnahmeberichte. Die unabhängige Abnahme beauftragt der Projekt-Orchestrator nach Übergabe separat.

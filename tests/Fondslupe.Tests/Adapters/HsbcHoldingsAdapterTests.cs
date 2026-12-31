@@ -1,0 +1,207 @@
+using System.Text;
+using Fondslupe.Tests.Holdings;
+using Fondslupe.Web.Adapters;
+
+namespace Fondslupe.Tests.Adapters;
+
+/// <summary>
+/// Fixture-based, fully network-independent verification of the HSBC adapter: golden-file
+/// normalization, provenance, honest null fields, controlled failures and exactly-one-fetch behavior.
+/// </summary>
+public sealed class HsbcHoldingsAdapterTests
+{
+    private static readonly DateTimeOffset RetrievalTime = new(2026, 12, 12, 8, 0, 0, TimeSpan.Zero);
+
+    private static (HsbcHoldingsAdapter Adapter, ControlledTimeProvider Clock) CreateAdapter()
+    {
+        var clock = new ControlledTimeProvider(RetrievalTime);
+        return (new HsbcHoldingsAdapter(clock), clock);
+    }
+
+    [Fact]
+    public void SelfDescription_IsCompleteAndDocumented()
+    {
+        var (adapter, _) = CreateAdapter();
+        var description = adapter.SelfDescription;
+
+        Assert.Equal("hsbc-xls-holdings", description.AdapterName);
+        Assert.Equal("hsbc", description.IssuerKey);
+        Assert.False(string.IsNullOrWhiteSpace(description.IssuerDisplayName));
+        Assert.Equal("xls-download", description.SourceType);
+        Assert.False(string.IsNullOrWhiteSpace(description.AdapterVersion));
+        Assert.True(description.Coverage.IsFull);
+        Assert.Contains("/api/v1/download/document/", description.SourceUrlTemplate);
+        Assert.Contains("{isin}", description.SourceUrlTemplate);
+    }
+
+    [Fact]
+    public void Supports_OnlyTheExplicitlyVerifiedIsinWithoutGuessing()
+    {
+        var (adapter, _) = CreateAdapter();
+        Assert.True(adapter.Supports(HsbcHoldingsAdapter.VerificationIsin));
+        Assert.False(adapter.Supports("US0378331005"));
+        Assert.False(adapter.Supports("IE00B4X9L534"));
+    }
+
+    [Fact]
+    public async Task GoldenFixture_NormalizesCompletelyIntoUnifiedPositionModel()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.GoldenFile);
+
+        var snapshot = await adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway);
+
+        // Exactly one fetch for exactly this ISIN; no scans, no follow-up requests.
+        Assert.Equal(1, gateway.CallCount);
+        Assert.Equal(AdapterFixture.DocumentedSourceUrl(), gateway.Requests[0].AbsoluteUri);
+
+        // Provenance: source, source URL and source reference date are traceable.
+        Assert.Equal("hsbc", snapshot.SourceKey);
+        Assert.Equal(AdapterFixture.DocumentedSourceUrl(), snapshot.SourceUrl);
+        Assert.Equal(new DateOnly(2026, 12, 9), snapshot.IssuerReferenceDate);
+        Assert.Equal(RetrievalTime, snapshot.RetrievedAtUtc);
+        Assert.Equal("xls", snapshot.RawFormat);
+        Assert.Equal(AdapterFixture.Load(AdapterFixture.GoldenFile).Length, snapshot.RawByteCount);
+        Assert.Equal(AdapterFixture.DocumentedSha256(), snapshot.RawSha256);
+        Assert.True(snapshot.Coverage.IsFull);
+
+        // Full normalization of all rows.
+        Assert.Equal(1290, snapshot.Positions.Count);
+
+        var apple = snapshot.Positions[0];
+        Assert.Equal("US0378331005", apple.Isin);
+        Assert.Equal("Apple Inc", apple.Name);
+        Assert.Equal(5.95402m, apple.WeightPercent);
+        Assert.Equal("United States", apple.Country);
+        Assert.Equal("USD", apple.Currency);
+
+        var microsoft = snapshot.Positions[1];
+        Assert.Equal("Microsoft Corp", microsoft.Name);
+        Assert.Equal(3.73732m, microsoft.WeightPercent);
+
+        // The source does not deliver ticker, sector or asset class at all: they stay empty everywhere.
+        Assert.All(snapshot.Positions, position =>
+        {
+            Assert.Null(position.Ticker);
+            Assert.Null(position.Sector);
+            Assert.Null(position.AssetClass);
+        });
+
+        // Cash/settlement rows without ISIN or country keep those fields empty instead of inventing values.
+        var withoutIsin = snapshot.Positions.Where(position => position.Isin is null).ToArray();
+        Assert.Equal(105, withoutIsin.Length);
+        Assert.Equal(100, snapshot.Positions.Count(position => position.Country is null));
+        var last = snapshot.Positions[^1];
+        Assert.Equal("Usd Distribution Payable", last.Name);
+        Assert.Null(last.Isin);
+        Assert.Null(last.Country);
+        Assert.Equal("USD", last.Currency);
+        Assert.Equal(0m, last.WeightPercent);
+
+        // The delivered weights sum to the documented full-coverage total.
+        var sum = snapshot.Positions.Sum(position => position.WeightPercent);
+        Assert.Equal(99.99988m, sum);
+    }
+
+    [Fact]
+    public async Task CorruptedOleMagic_ProducesControlledErrorWithoutPositions()
+    {
+        var (adapter, _) = CreateAdapter();
+        var corrupted = AdapterFixture.Load(AdapterFixture.GoldenFile);
+        corrupted[0] = 0x00;
+        corrupted[1] = 0x00;
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, corrupted, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task TruncatedFile_ProducesControlledErrorWithoutPartialPositions()
+    {
+        var (adapter, _) = CreateAdapter();
+        var original = AdapterFixture.Load(AdapterFixture.GoldenFile);
+        var truncated = original.Take(original.Length / 2).ToArray();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, truncated, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.False(string.IsNullOrWhiteSpace(exception.ErrorCode));
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task JsonLikeBytes_ProduceControlledInvalidFormatError()
+    {
+        var (adapter, _) = CreateAdapter();
+        var jsonBytes = Encoding.UTF8.GetBytes("{\"holdings\":[{\"name\":\"invented\"}]}");
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, jsonBytes, "application/json")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ChangedColumns_ProduceControlledError()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.ChangedColumnsFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("changed-columns", exception.ErrorCode);
+    }
+
+    [Fact]
+    public async Task EmptyTable_ProducesControlledError()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.EmptyTableFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("empty-table", exception.ErrorCode);
+    }
+
+    [Fact]
+    public async Task MissingReferenceDate_ProducesControlledError()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.MissingDateFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("missing-reference-date", exception.ErrorCode);
+    }
+
+    [Fact]
+    public async Task HttpErrorStatus_ProducesControlledErrorWithExactlyOneFetch()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningStatus(403, Encoding.UTF8.GetBytes("<html>forbidden</html>"));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("http-error-status", exception.ErrorCode);
+        Assert.Contains("403", exception.Message);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task GatewayTimeout_ProducesControlledErrorWithoutRetry()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.Throwing("egress-timeout", "timeout");
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("egress-timeout", exception.ErrorCode);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task UnsupportedIsin_FailsBeforeAnyNetworkAccess()
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.GoldenFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync("US0378331005", gateway));
+        Assert.Equal("unsupported-isin", exception.ErrorCode);
+        Assert.Equal(0, gateway.CallCount);
+    }
+}

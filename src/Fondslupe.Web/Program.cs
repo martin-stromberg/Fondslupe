@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Fondslupe.Web.Adapters;
 using Fondslupe.Web.Components;
 using Fondslupe.Web.Holdings;
 using Fondslupe.Web.Infrastructure;
@@ -37,6 +38,10 @@ builder.Services.AddSingleton<DatabaseInitializer>();
 builder.Services.AddSingleton(SnapshotValidationOptions.Load(builder.Configuration));
 builder.Services.AddSingleton<HoldingsSnapshotService>();
 builder.Services.AddSingleton<IFundInitialRetrievalScheduler, DisabledFundInitialRetrievalScheduler>();
+builder.Services.AddSingleton<IIssuerEgressGateway, HttpIssuerEgressGateway>();
+builder.Services.AddSingleton<IIssuerHoldingsAdapter, HsbcHoldingsAdapter>();
+builder.Services.AddSingleton<IssuerAdapterResolver>();
+builder.Services.AddSingleton<IssuerAdapterRetrievalService>();
 builder.Services.AddSingleton<FundContractService>();
 builder.Services.AddSingleton<ClientSecurityStore>();
 builder.Services.AddSingleton<DatabaseBackupService>();

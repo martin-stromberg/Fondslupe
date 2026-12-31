@@ -1,0 +1,8 @@
+{
+  "origin": "Derived mechanically from hsbc-ie00b4x9l533-holdings-2026-12-31.xls during step-6 development (row/cell values copied 1:1 with exactly one declared structural mutation each, written as BIFF8 .xls). No values invented; mutations documented per file.",
+  "mutations": {
+    "hsbc-mutated-changed-columns.xls": "Header column H renamed from Weighting to Weightings",
+    "hsbc-mutated-empty-table.xls": "All data rows removed; metadata and header rows retained",
+    "hsbc-mutated-missing-date.xls": "Date cell (row 3, column B) emptied; everything else unchanged"
+  }
+}
