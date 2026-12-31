@@ -14,7 +14,7 @@ internal static class MachineTokenShape
     /// <returns>True when a complete machine-token-shaped substring is present; otherwise false.</returns>
     public static bool Contains(string value)
     {
-        var index = value.IndexOf(Prefix, StringComparison.Ordinal);
+        var index = value.IndexOf(Prefix, StringComparison.OrdinalIgnoreCase);
         while (index >= 0)
         {
             if (IsTokenAt(value, index))
@@ -22,14 +22,14 @@ internal static class MachineTokenShape
                 return true;
             }
 
-            index = value.IndexOf(Prefix, index + 1, StringComparison.Ordinal);
+            index = value.IndexOf(Prefix, index + 1, StringComparison.OrdinalIgnoreCase);
         }
 
         return false;
     }
 
     /// <summary>
-    /// Replaces every complete machine-token-shaped substring. The scan is ordinal and starts with
+    /// Replaces every complete machine-token-shaped substring. The scan is ordinal case-insensitive and starts with
     /// <see cref="string.IndexOf(string, StringComparison)"/> on the fixed prefix, so ordinary log text without
     /// the prefix is a single native scan without allocation. Every occurrence in the value is replaced.
     /// </summary>
@@ -37,7 +37,7 @@ internal static class MachineTokenShape
     /// <returns>The original instance when no token shape occurs; otherwise a masked copy.</returns>
     public static string Mask(string value)
     {
-        var index = value.IndexOf(Prefix, StringComparison.Ordinal);
+        var index = value.IndexOf(Prefix, StringComparison.OrdinalIgnoreCase);
         if (index < 0)
         {
             return value;
@@ -53,11 +53,11 @@ internal static class MachineTokenShape
                 masked.Append(value, copiedThrough, index - copiedThrough);
                 masked.Append(MaskedToken);
                 copiedThrough = index + Prefix.Length + EncodedEntropyLength;
-                index = value.IndexOf(Prefix, copiedThrough, StringComparison.Ordinal);
+                index = value.IndexOf(Prefix, copiedThrough, StringComparison.OrdinalIgnoreCase);
             }
             else
             {
-                index = value.IndexOf(Prefix, index + 1, StringComparison.Ordinal);
+                index = value.IndexOf(Prefix, index + 1, StringComparison.OrdinalIgnoreCase);
             }
         }
 
