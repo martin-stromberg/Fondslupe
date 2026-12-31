@@ -4,7 +4,7 @@
 
 - Dieses Review entstand im selben Entwicklungslauf und ist keine unabhängige Instanz. Es wurde dennoch als eigene Prüfrolle gegen Enddiff, Sicherheitsgrenzen, Fehlerpfade, Testseams, Parallelität, Persistenzverhalten und öffentliche Repository-Hygiene ausgeführt.
 - Die externe Testinstanz und damit AK 5.9 liegen außerhalb dieses Code-Reviews.
-- Zum Zeitpunkt dieses Reviews ist der PR-CI-Lauf `52957971067` für den Implementierungsendstand `3e52ad1` vollständig grün; die später ergänzten Lifecycle-Artefakte ändern keinen Produktivcode.
+- PR-CI-Läufe wurden im Verlauf wiederholt vollständig grün beobachtet. Der jeweils finale Head-Status ist wegen der Post-Commit-Natur von CI dem Draft-PR zu entnehmen und wird nicht selbstreferenziell in diesem Artefakt behauptet.
 
 ## kaputt
 

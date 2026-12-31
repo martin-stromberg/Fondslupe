@@ -55,7 +55,7 @@ Der Draft-PR `#10` wurde zunächst mit dem Implementierungscommit erstellt. Nach
 | `pr-package-smoke-linux` | pass |
 | `pr-package-smoke-windows` | pass |
 
-Die anschließend erzeugten Lifecycle-Artefakte ändern keinen Produktivcode; der endgültige Artefakt-Commit erzeugt einen eigenen PR-Lauf, dessen Status zusätzlich beobachtet wird.
+Zusätzlich war der spätere Lifecycle-Artefaktstand `7f18256` im Lauf **`52960084065`** vollständig grün. Da jeder weitere Dokumentations- oder Härtungscommit einen neuen Head erzeugt, wird kein selbstreferenzieller Endstatus im selben Artefakt behauptet; der finale PR-Head ist fail-fast zu überwachen und sein Checkstatus dem Draft-PR zu entnehmen.
 
 ## Verhaltensmatrix der neuen ISIN-API-Tests
 
