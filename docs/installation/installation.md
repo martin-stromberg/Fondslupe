@@ -102,6 +102,69 @@ und keine echten Release-Nachweise. In den realen Release-Workflows werden die
 Release-Notizen vor der Manifesterzeugung über die GitHub-API ermittelt und als
 `releaseNotes` eingebettet.
 
+## Die beiden Pre-Release-Ketten (staging und Projektintegration)
+
+Es existieren zwei automatisierte Pre-Release-Ketten, beide erzeugt durch denselben
+Workflow (`.github/workflows/staging-ci.yml`) über dieselbe semantic-release-Konfiguration
+(`release.config.js`):
+
+| Quellbranch | Versionsmuster | Zweck |
+|---|---|---|
+| `staging` | `X.Y.Z-rc.N` | Integrationsverifikation vor der Promotion nach `main` |
+| `projekt/fondslupe` | `X.Y.Z-rc-projekt.N` | **Projektkette — diese konsumieren produktive Installationen** |
+
+**Welche Kette Installationen konsumieren:** Produktive Installationen aktualisieren sich
+entlang der Projektkette (`rc-projekt`). Die `msTools.Updater`-GitHub-Quelle wertet die
+newest-first publizierten Releases aus; entscheidend ist daher die Versionsordnung, die der
+Updater (`SemanticVersion.CompareTo`, Version 0.11.0-rc.8) anwendet: Der alphanumerische
+Prerelease-Bezeichner `rc-projekt` sortiert ordinal hinter `rc` (Präfixregel), weshalb
+`1.0.0-rc-projekt.1` für den Updater **neuer** ist als jedes `1.0.0-rc.N` derselben
+Basisversion — bereits die Erstinstallation (`1.0.0-rc.1`) kann also auf die Projektkette
+aktualisieren. Umgekehrt ist kein `1.0.0-rc.N` jemals neuer als ein `1.0.0-rc-projekt.M`:
+erscheint nach einem Projekt-Release noch ein staging-Pre-Release derselben Basisversion,
+verwerfen Installationen auf der Projektkette es als nicht neuer — ein stiller
+Kettenwechsel oder Pseudo-Downgrade ist ausgeschlossen. Innerhalb der Projektkette steigen
+die Versionen monoton (`rc-projekt.1` < `rc-projekt.2`, numerischer Vergleich auch bei
+mehrstelligen Zählern; Basisversionssprünge durch `feat`-Commits wie `1.1.0-rc-projekt.1`
+setzen den Zähler zurück, bleiben aber neuer als alle `1.0.0-rc-projekt.N`). Die
+Ordnungsinvarianten sind als Node-Tests in `scripts/release-chain-versioning.test.mjs`
+gegen einen Spiegel der msTools-Vergleichslogik festgeschrieben.
+
+**Kettenisolation in der Versionsberechnung:** semantic-release ordnet ein Tag nur dann
+einer Prerelease-Kette zu, wenn einer seiner punktgetrennten Prerelease-Bezeichner exakt
+dem Kettenbezeichner entspricht. `rc-projekt`-Tags enthalten kein Element `rc` (und
+`rc`-Tags kein Element `rc-projekt`), daher beeinflussen sich die Zähler der beiden Ketten
+gegenseitig nie — auch dann nicht, wenn `projekt/fondslupe` nach `staging` integriert wird
+und die Projekt-Tags damit in der staging-Historie erreichbar werden. Die Basisversion
+(Major.Minor.Patch) entstammt in beiden Ketten derselben Commitlinie; ein höherer
+Projektstand kann die staging-Basis daher nie verfälschen, sondern nur korrekt
+vorwegnehmen. Aus demselben Grund musste der Prerelease-Bezeichner ein einzelner
+Bezeichner ohne Punkt sein (`rc-projekt`, nicht `rc.projekt`): Ein punktierter Bezeichner
+würde beim Array-Elementvergleich nie matchen und der Kettenzähler könnte nicht
+inkrementieren.
+
+**Pushes ohne release-würdige Commits:** Enthält ein Push seit dem letzten Tag nur
+`docs`/`chore`/`refactor`/`test`/`ci`/`plan`-Commits, erzeugt semantic-release kein
+Release. Der Workflow erkennt dies anhand des erfolgreichen Dry-Runs ohne aufgelöste
+Version und überspringt Paketierung und Veröffentlichung dann kontrolliert erfolgreich
+statt die Pipeline scheitern zu lassen (Integrationsbranches erhalten routinemäßig
+solche Pushes). Scheitert der Dry-Run selbst (Git-/Authentifizierungs-/Konfigurationsfehler),
+schlägt der Workflow weiterhin hart fehl.
+
+**Basisversion vor dem ersten Stable-Release:** Vor dem ersten stabilen `main`-Release
+existiert kein stabiles Basis-Tag. Das allererste Projekt-Release entsteht deshalb als
+`1.0.0-rc-projekt.1` unabhängig von der Commit-Historie; ab dann inkrementiert die Kette
+selbsttragend. Das ist in dieser Phase exakt: semver-Incremente auf einer
+`X.0.0`-Prerelease-Basis verwerfen nur den Prerelease-Anhang ohne die Basis
+weiterzuzählen, weshalb beide Ketten vor dem ersten Stable-Release ohnehin bei
+Basisversion `1.0.0` verbleiben (gleiches Verhalten wie die bestehende staging-Kette).
+Nach dem ersten stabilen Release verankert das Stable-Tag beide Ketten automatisch auf
+der jeweils korrekten Basisversion. Verifiziert durch echte semantic-release-Dry-Runs
+gegen die Projekt-Historie: Erstrelease `1.0.0-rc-projekt.1`, Folgerelease nach `fix`-
+Commit `1.0.0-rc-projekt.2`, staging-Auflösung mit erreichbarem Projekt-Tag in der
+Historie unverändert `1.0.0-rc.2`, Push ohne release-würdige Commits erzeugt kontrolliert
+kein Release.
+
 ## Maschinelle Clients, geschützte Update-API und MCP (Schritt 3)
 
 ### Kopflose Client-Provisionierung

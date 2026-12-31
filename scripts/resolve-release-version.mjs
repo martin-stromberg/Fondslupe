@@ -56,27 +56,60 @@ function runSemanticReleaseDryRun(extraArgs = []) {
     stdio: ["ignore", "pipe", "pipe"]
   });
 
-  return `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  return { output: `${result.stdout ?? ""}\n${result.stderr ?? ""}`, status: result.status };
+}
+
+// Evaluates a semantic-release dry-run result. Three outcomes:
+//  - version:      a release-worthy change exists and the next version is known
+//  - skip:         the dry-run completed successfully but no release-worthy change exists
+//                  (only docs/chore/refactor/test/ci/plan commits since the last tag) -
+//                  the caller must skip packaging and publishing gracefully instead of
+//                  failing the pipeline, because integration branches receive pushes
+//                  without release-worthy commits as a matter of course
+//  - hard failure: the dry-run itself failed (auth, configuration, git errors) - throw
+export function evaluateDryRunResult({ output, status }) {
+  const version = parseNextReleaseVersion(output);
+  if (version) {
+    return { kind: "version", version };
+  }
+
+  if (status === 0) {
+    return { kind: "skip" };
+  }
+
+  return { kind: "error" };
 }
 
 export function resolveNextVersion(extraArgs = []) {
-  const output = runSemanticReleaseDryRun(extraArgs);
-  const version = parseNextReleaseVersion(output);
-  if (!version) {
+  const result = evaluateDryRunResult(runSemanticReleaseDryRun(extraArgs));
+  if (result.kind !== "version") {
     throw new Error("semantic-release did not resolve a next release version (no release-worthy change since the last tag?).");
   }
 
-  return version;
+  return result.version;
 }
 
 export function main(environment = process.env) {
-  const version = resolveNextVersion();
+  const result = evaluateDryRunResult(runSemanticReleaseDryRun());
+  if (result.kind === "error") {
+    throw new Error("semantic-release dry-run failed; see the output above for the underlying error.");
+  }
+
+  const outputFile = environment.GITHUB_OUTPUT;
+  if (result.kind === "skip") {
+    console.log("No release-worthy change since the last tag; skipping release gracefully.");
+    if (outputFile) {
+      appendFileSync(outputFile, "skip=true\n");
+    }
+    return;
+  }
+
+  const version = result.version;
   const tag = `v${version}`;
   console.log(`Resolved next release version: ${version} (tag ${tag})`);
 
-  const outputFile = environment.GITHUB_OUTPUT;
   if (outputFile) {
-    appendFileSync(outputFile, `version=${version}\ntag=${tag}\n`);
+    appendFileSync(outputFile, `version=${version}\ntag=${tag}\nskip=false\n`);
   }
 }
 
