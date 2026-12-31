@@ -25,6 +25,6 @@ Branch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-ze
 | [x] | 12c | Release Notes aktualisieren | `docs/RELEASE_NOTES.md` |
 | [x] | – | Abschließendes Code-Review einschließlich Strukturprüfung des endgültigen Diffs | `review-code.md` |
 | [x] | – | Feature-Verzeichnis projektspezifisch zur Übergabe behalten (keine Löschung) | – |
-| [ ] | – | Commit durchführen, pushen und Draft-PR überwachen | – |
+| [x] | – | Commit durchführen, pushen und Draft-PR überwachen | PR #11, alle 7 Checks grün |
 
 Hinweis: Dieser Lauf erzeugt bewusst keine Abnahmeberichte. Die unabhängige Abnahme beauftragt der Projekt-Orchestrator nach Übergabe separat.
