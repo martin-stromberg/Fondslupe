@@ -55,6 +55,16 @@ internal static class AdapterFixture
     public const string ChangedColumnsFile = "hsbc-mutated-changed-columns.xls";
     public const string EmptyTableFile = "hsbc-mutated-empty-table.xls";
     public const string MissingDateFile = "hsbc-mutated-missing-date.xls";
+    public const string NumericIsinFile = "hsbc-mutated-numeric-isin.xls";
+    public const string BadLuhnIsinFile = "hsbc-mutated-bad-luhn-isin.xls";
+    public const string LowercaseIsinFile = "hsbc-mutated-lowercase-isin.xls";
+    public const string NumericNameFile = "hsbc-mutated-numeric-name.xls";
+    public const string NumericCurrencyFile = "hsbc-mutated-numeric-currency.xls";
+    public const string NumericCountryFile = "hsbc-mutated-numeric-country.xls";
+    public const string EmptyNameFile = "hsbc-mutated-empty-name.xls";
+    public const string EmptyCurrencyFile = "hsbc-mutated-empty-currency.xls";
+    public const string TextDateFile = "hsbc-mutated-text-date.xls";
+    public const string TextWeightFile = "hsbc-mutated-text-weight.xls";
 
     public static byte[] Load(string fileName)
     {

@@ -50,3 +50,34 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 
 - Kein automatisierter Test nutzt das reale HSBC-Netz; die Live-Verifikation ist externer Restpunkt (pending-verification.md).
 - Gateway-Serialisierung/Größenbegrenzung sind strukturell implementiert und review-geprüft, nicht behavioral getestet (Begründung review.md).
+
+---
+
+## Korrektur-Durchlauf 1 (2026-12-31, nach Abnahme Abweichungen 2/3/4)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test Fondslupe.slnx` (Release, XPlat Code Coverage), **zwei aufeinanderfolgende Läufe im selben Arbeitsbaum** | **270/270 bestanden** je Lauf, 0 Fehler — der frühere Zweitlauf-Fehlschlag (Hygiene-Artefakte unter `TestResults/`) ist behoben |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format Fondslupe.slnx --verify-no-changes` | **sauber** |
+
+### Neue Tests des Korrekturdurchlaufs (37 netto)
+
+| Testdatei | Tests | Inhalt |
+|---|---|---|
+| `HsbcHoldingsAdapterTests` | +12 | Zehn-Fälle-Theorie `TypeCorruptedKeyCells_ProduceControlledInvalidFormatErrorWithoutPositions` (numerische ISIN = Prüfer-Mutation, numerischer Name/Währung/Land, leerer Name/Währung, Text-Stichtag, Text-Gewicht, Luhn-falsche ISIN, lowercase-ISIN — jeweils Ein-Zell-Mutation der Golden-Fixture, erwartet `invalid-format` bei exakt einem Abruf), `TypeCorruptedIsinCell_DoesNotSilentlyDropTheIsin` (exakte Prüfer-Probe), Positivanker `GoldenFixture_StillImportsWithEmptyIsinAndCountryRowsIntact` |
+| `AdapterArchitectureTests`/`AdapterEgressScan` | +25 | Rekursiver Scan mit erweiterter Fragmentliste; 22 Schmuggelvarianten-Theorie (vollqualifizierte/using-Clients, WebClient, Tcp/UdpClient, roher Socket, WebRequest, DNS, Namespace-Importe, curl/wget-Prozess, whitespace-obfuskiertes `Process . Start`, `Type.GetType`/`Assembly.Load`/`Activator`/Reflection, Zweit-Gateway-Instanz) müssen erkannt werden; Positivanker legitimer Adapterform; Nicht-Vakuum-Anker auf realer Adapterquelle; rekursiver Ein-Gateway-Beweis |
+| `RepositoryHygieneTests` | +1 | `TrackedFileEnumeration_CoversCommittedStateAndSkipsIgnoredArtifacts` — Enumerationsnachweis committed/committbar, `TestResults/`-Ausschluss |
+
+### Fehler-Injektionen des Korrekturdurchlaufs (fixture-basiert, netzunabhängig)
+
+| Injektion | Ergebnis |
+|---|---|
+| Numerisch typisierte erste ISIN-Zelle (Prüfer-Mutation) | `invalid-format`, kein Import, exakt ein Abruf — vorher stiller Datenverlust (`Isin = null`) |
+| Textuelle Positions-ISIN mit falscher Luhn-Prüfziffer | `invalid-format` — vorher ungeprüft importiert |
+| Lowercase-Positions-ISIN | `invalid-format` (keine stille Konvertierung) |
+| Numerisch typisierte Name-/Währungs-/Länderzelle | `invalid-format` |
+| Entleerte Name-/Währungszelle | `invalid-format` |
+| Text typisierter Stichtag | `invalid-format` — entleerter Stichtag bleibt `missing-reference-date` |
+| Text typisiertes Gewicht | `invalid-format` |
+| Legitime Leere (105 ISIN-/100 Land-leere Zeilen der Golden-Fixture) | weiterhin importiert, Leere bleibt erhalten — kein Überrejecting |

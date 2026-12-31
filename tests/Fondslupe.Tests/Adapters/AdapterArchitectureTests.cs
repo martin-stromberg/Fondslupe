@@ -2,27 +2,13 @@ namespace Fondslupe.Tests.Adapters;
 
 /// <summary>
 /// Static architecture proof (AK 6.7): no adapter source file may build direct network clients,
-/// sockets, web requests or native download process calls beside the single egress gateway.
+/// sockets, web requests, DNS lookups or native download process calls beside the single egress
+/// gateway, nor use reflection/dynamic loading or instantiate a second gateway. The scan covers
+/// every adapter source file recursively and is verified non-vacuously against smuggle samples.
 /// The scan is source-based, deterministic and network-independent.
 /// </summary>
 public sealed class AdapterArchitectureTests
 {
-    // Pattern fragments deliberately avoid the repository-wide guard literals while covering
-    // the same network primitives plus process-boundary download tools.
-    private static readonly string[] ForbiddenFragments =
-    {
-        "Http" + "Client",
-        "Tcp" + "Client",
-        "Udp" + "Client",
-        "Web" + "Request",
-        "Web" + "Socket",
-        "Sock" + "ets",
-        "Http" + "Listener",
-        "cu" + "rl",
-        "Process." + "Start",
-        "wget",
-    };
-
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -35,12 +21,14 @@ public sealed class AdapterArchitectureTests
         return directory!.FullName;
     }
 
+    private static string AdapterDirectory()
+        => Path.Combine(FindRepositoryRoot(), "src", "Fondslupe.Web", "Adapters");
+
     [Fact]
     public void AdapterSources_BesidesTheSingleGateway_ContainNoNetworkOrProcessEgress()
     {
         var root = FindRepositoryRoot();
-        var adapterDirectory = Path.Combine(root, "src", "Fondslupe.Web", "Adapters");
-        var files = Directory.GetFiles(adapterDirectory, "*.cs", SearchOption.TopDirectoryOnly);
+        var files = AdapterEgressScan.EnumerateAdapterSources(AdapterDirectory());
         Assert.NotEmpty(files);
         Assert.Contains(files, file => file.EndsWith("HttpIssuerEgressGateway.cs", StringComparison.Ordinal));
         Assert.Contains(files, file => file.EndsWith("HsbcHoldingsAdapter.cs", StringComparison.Ordinal));
@@ -54,12 +42,9 @@ public sealed class AdapterArchitectureTests
             }
 
             var content = File.ReadAllText(file);
-            foreach (var fragment in ForbiddenFragments)
+            foreach (var fragment in AdapterEgressScan.FindViolations(content))
             {
-                if (content.Contains(fragment, StringComparison.OrdinalIgnoreCase))
-                {
-                    violations.Add($"{Path.GetFileName(file)}: {fragment}");
-                }
+                violations.Add($"{Path.GetRelativePath(root, file)}: {fragment}");
             }
         }
 
@@ -71,13 +56,79 @@ public sealed class AdapterArchitectureTests
     [Fact]
     public void ExactlyOneProductionGatewayFileExists()
     {
-        var root = FindRepositoryRoot();
-        var adapterDirectory = Path.Combine(root, "src", "Fondslupe.Web", "Adapters");
-        var gateways = Directory.GetFiles(adapterDirectory, "*EgressGateway*.cs", SearchOption.TopDirectoryOnly)
+        var gateways = AdapterEgressScan.EnumerateAdapterSources(AdapterDirectory())
+            .Where(file => file.Contains("EgressGateway", StringComparison.Ordinal))
             .Where(file => !file.EndsWith("Contracts.cs", StringComparison.Ordinal))
             .ToArray();
 
         Assert.Single(gateways);
         Assert.EndsWith("HttpIssuerEgressGateway.cs", gateways[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Non-vacuous regression proof: the scan must detect every realistic direct bypass variant.
+    /// Each sample mimics a smuggling attempt an adapter author could write; detection is
+    /// mandatory. C# is case-sensitive, so type names must appear in exact casing to compile —
+    /// whitespace obfuscation and fully qualified forms are the realistic evasion angles.
+    /// </summary>
+    [Theory]
+    [InlineData("using System.Net.Http; var c = new HttpClient();", "namespace/client")]
+    [InlineData("var c = new System.Net.Http.HttpClient();", "fully qualified client")]
+    [InlineData("var c = new WebClient();", "web client")]
+    [InlineData("var c = new System.Net.WebClient();", "fully qualified web client")]
+    [InlineData("var s = new TcpClient();", "tcp client")]
+    [InlineData("var s = new UdpClient();", "udp client")]
+    [InlineData("var s = new Socket(SocketType.Stream, ProtocolType.Tcp);", "raw socket")]
+    [InlineData("var w = WebRequest.Create(\"x\");", "web request")]
+    [InlineData("var w = HttpWebRequest.Create(\"x\");", "http web request")]
+    [InlineData("var ip = Dns.GetHostAddresses(\"x\");", "dns lookup")]
+    [InlineData("var ip = System.Net.Dns.GetHostEntry(\"x\");", "fully qualified dns")]
+    [InlineData("using System.Net.Sockets;", "sockets namespace import")]
+    [InlineData("using System.Net;", "network namespace import")]
+    [InlineData("var ws = new ClientWebSocket();", "web socket")]
+    [InlineData("Process.Start(\"curl\", url);", "curl process")]
+    [InlineData("Process . Start ( \"wget\", url );", "whitespace-obfuscated process start")]
+    [InlineData("var t = Type.GetType(\"System.Net.Web\" + \"Client\");", "dynamic type resolution")]
+    [InlineData("var a = Assembly.Load(\"System.Net.Http\");", "dynamic assembly load")]
+    [InlineData("using System.Reflection;", "reflection namespace import")]
+    [InlineData("var x = Activator.CreateInstance(t);", "dynamic activation")]
+    [InlineData("var g = new HttpIssuerEgressGateway();", "second gateway instance")]
+    [InlineData("using System.Net.Http;\npublic sealed class X { }", "multiline namespace import")]
+    public void Scan_DetectsRealisticSmuggleVariants(string smuggledSource, string scenario)
+    {
+        var violations = AdapterEgressScan.FindViolations(smuggledSource);
+        Assert.True(violations.Count > 0, $"The scan must detect the smuggle variant '{scenario}'.");
+    }
+
+    [Fact]
+    public void Scan_AcceptsLegitimateAdapterShape()
+    {
+        // A legitimate adapter receives the gateway interface and uses only parsing logic.
+        const string legitimateSource = """
+            using System.Globalization;
+            using ExcelDataReader;
+            using Fondslupe.Web.Holdings;
+
+            public sealed class ExampleAdapter
+            {
+                public async Task<object> RetrieveAsync(IIssuerEgressGateway gateway)
+                {
+                    var response = await gateway.GetAsync(new Uri("urn:fixture:example"), CancellationToken.None);
+                    return response.StatusCode;
+                }
+            }
+            """;
+        Assert.Empty(AdapterEgressScan.FindViolations(legitimateSource));
+    }
+
+    [Fact]
+    public void Scan_IsNonVacuousOnRealAdapterSources()
+    {
+        // The current HSBC adapter is the positive control: it must scan clean while the
+        // fragment list itself is extensive enough to matter.
+        var adapterFile = Path.Combine(AdapterDirectory(), "HsbcHoldingsAdapter.cs");
+        Assert.True(File.Exists(adapterFile));
+        Assert.Empty(AdapterEgressScan.FindViolations(File.ReadAllText(adapterFile)));
+        Assert.True(AdapterEgressScan.ForbiddenFragments.Length >= 20, "The fragment list must cover the full realistic surface.");
     }
 }

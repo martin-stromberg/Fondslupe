@@ -28,6 +28,15 @@ public static class IsinValidator
         return true;
     }
 
+    /// <summary>
+    /// Strictly validates an ISIN exactly as delivered: twelve characters, uppercase shape and
+    /// valid Luhn check digit, without any case or whitespace normalization. A checksum failure
+    /// means corrupted data rather than a no-longer-valid real security, because the ISIN check
+    /// digit is fixed at issuance and does not expire with the instrument.
+    /// </summary>
+    public static bool IsValidAsDelivered(string value)
+        => value.Length == 12 && HasValidShape(value) && HasValidCheckDigit(value);
+
     private static bool HasValidShape(string candidate)
     {
         for (var index = 0; index < candidate.Length; index++)

@@ -163,6 +163,8 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
                     var value = GetCellValue(reader, 1);
                     switch (value)
                     {
+                        case null:
+                            break;
                         case double serial:
                             referenceDate = DateOnly.FromDateTime(DateTime.FromOADate(serial));
                             foundReferenceDate = true;
@@ -171,6 +173,15 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
                             referenceDate = DateOnly.FromDateTime(dateTime);
                             foundReferenceDate = true;
                             break;
+                        default:
+                            // A text-, boolean- or otherwise typed date cell is a type corruption
+                            // of the key reference-date field. Converting arbitrary text dates is
+                            // rejected as silent interpretation; the controlled error wins.
+                            throw new AdapterException(
+                                "invalid-format",
+                                string.Create(
+                                    CultureInfo.InvariantCulture,
+                                    $"The HSBC reference date cell is not a numeric Excel date but {value.GetType().Name}; the file is treated as corrupted."));
                     }
                 }
 
@@ -226,15 +237,69 @@ public sealed class HsbcHoldingsAdapter : IIssuerHoldingsAdapter
             throw new AdapterException("invalid-format", "A HSBC holdings row does not carry a numeric weighting.");
         }
 
+        // Type changes in key text fields are corruption evidence, not optional absence: a
+        // numeric/boolean/date-typed ISIN, name, country or currency cell must never degrade
+        // silently to null. Empty cells are per-field decisions of the documented type matrix:
+        // ISIN and country are legitimately empty for cash/settlement rows (105/100 rows in the
+        // verified original), while name and currency are delivered in every single row of the
+        // original — their absence is corruption and fails controlled instead of importing
+        // unidentifiable or currency-less positions.
+        var isin = ReadOptionalTextCell(reader, 0, "ISIN");
+        var name = ReadOptionalTextCell(reader, 2, "security name");
+        var country = ReadOptionalTextCell(reader, 5, "country");
+        var currency = ReadOptionalTextCell(reader, 6, "currency");
+
+        if (name is null)
+        {
+            throw new AdapterException("invalid-format", "A HSBC holdings row does not carry a security name; the position would be unidentifiable.");
+        }
+
+        if (currency is null)
+        {
+            throw new AdapterException("invalid-format", "A HSBC holdings row does not carry a currency code.");
+        }
+
+        if (isin is not null && !IsinValidator.IsValidAsDelivered(isin))
+        {
+            throw new AdapterException(
+                "invalid-format",
+                "A HSBC holdings row carries a textually delivered ISIN that fails the ISO 6166 shape or Luhn check digit; the file is treated as corrupted rather than importing a wrong position identifier.");
+        }
+
         return new HoldingPosition(
-            EmptyToNull(GetCellText(reader, 0)),
-            EmptyToNull(GetCellText(reader, 2)),
+            isin,
+            name,
             null,
             decimal.Round((decimal)weighting, 8),
-            EmptyToNull(GetCellText(reader, 5)),
+            country,
             null,
-            EmptyToNull(GetCellText(reader, 6)),
+            currency,
             null);
+    }
+
+    /// <summary>
+    /// Reads a text cell that may be legitimately empty. A present value of any non-string type
+    /// (number, boolean, date) is a type corruption of the source file and fails controlled
+    /// instead of degrading silently to null.
+    /// </summary>
+    private static string? ReadOptionalTextCell(IExcelDataReader reader, int column, string fieldName)
+    {
+        var value = GetCellValue(reader, column);
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (value is string text)
+        {
+            return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        }
+
+        throw new AdapterException(
+            "invalid-format",
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"A HSBC holdings row carries a non-textual {fieldName} cell ({value.GetType().Name}); the file is treated as corrupted instead of silently dropping the field."));
     }
 
     private static bool HeaderMatches(IExcelDataReader reader)

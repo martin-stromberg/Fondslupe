@@ -1,8 +1,18 @@
 {
-  "origin": "Derived mechanically from hsbc-ie00b4x9l533-holdings-2026-12-31.xls during step-6 development (row/cell values copied 1:1 with exactly one declared structural mutation each, written as BIFF8 .xls). No values invented; mutations documented per file.",
+  "origin": "Derived mechanically from hsbc-ie00b4x9l533-holdings-2026-12-31.xls (row/cell values copied 1:1 with exactly one declared structural mutation each, written as BIFF8 .xls). No values invented; mutations documented per file. Reproducible via the committed generator generate-mutated-fixtures.py (Python 3, xlrd+xlwt, offline).",
   "mutations": {
     "hsbc-mutated-changed-columns.xls": "Header column H renamed from Weighting to Weightings",
     "hsbc-mutated-empty-table.xls": "All data rows removed; metadata and header rows retained",
-    "hsbc-mutated-missing-date.xls": "Date cell (row 3, column B) emptied; everything else unchanged"
+    "hsbc-mutated-missing-date.xls": "Date cell (row 3, column B) emptied; everything else unchanged",
+    "hsbc-mutated-numeric-isin.xls": "First data row ISIN cell (Apple) typed as number 378331005 instead of text US0378331005 — the acceptance-probe type-loss mutation",
+    "hsbc-mutated-bad-luhn-isin.xls": "First data row ISIN textually delivered as US0378331006 with a wrong Luhn check digit",
+    "hsbc-mutated-lowercase-isin.xls": "First data row ISIN textually delivered in lowercase us0378331005 (shape deviation)",
+    "hsbc-mutated-numeric-name.xls": "First data row security-name cell typed as number instead of text",
+    "hsbc-mutated-numeric-currency.xls": "First data row currency cell typed as number instead of text",
+    "hsbc-mutated-numeric-country.xls": "First data row country cell typed as number instead of text",
+    "hsbc-mutated-empty-name.xls": "First data row security-name cell emptied; everything else unchanged",
+    "hsbc-mutated-empty-currency.xls": "First data row currency cell emptied; everything else unchanged",
+    "hsbc-mutated-text-date.xls": "Reference date cell (row 3, column B) delivered as text '2026-12-09' instead of a numeric Excel date",
+    "hsbc-mutated-text-weight.xls": "First data row weighting cell delivered as text '5.95402' instead of a number"
   }
 }

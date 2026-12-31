@@ -204,4 +204,67 @@ public sealed class HsbcHoldingsAdapterTests
         Assert.Equal("unsupported-isin", exception.ErrorCode);
         Assert.Equal(0, gateway.CallCount);
     }
+
+    /// <summary>
+    /// Type-matrix regression tests (acceptance deviation AK 6.3): type-corrupted or
+    /// illegitimately empty key cells must fail controlled instead of silently degrading.
+    /// Every case is a dedicated single-cell mutation of the golden fixture, so a passing
+    /// test is never vacuous — the unmutated remainder would import successfully.
+    /// </summary>
+    [Theory]
+    [InlineData(AdapterFixture.NumericIsinFile, "numeric ISIN cell (acceptance probe)")]
+    [InlineData(AdapterFixture.NumericNameFile, "numeric security-name cell")]
+    [InlineData(AdapterFixture.NumericCurrencyFile, "numeric currency cell")]
+    [InlineData(AdapterFixture.NumericCountryFile, "numeric country cell")]
+    [InlineData(AdapterFixture.EmptyNameFile, "emptied security-name cell")]
+    [InlineData(AdapterFixture.EmptyCurrencyFile, "emptied currency cell")]
+    [InlineData(AdapterFixture.TextDateFile, "text-typed reference date cell")]
+    [InlineData(AdapterFixture.TextWeightFile, "text-typed weighting cell")]
+    [InlineData(AdapterFixture.BadLuhnIsinFile, "textual ISIN with wrong Luhn check digit")]
+    [InlineData(AdapterFixture.LowercaseIsinFile, "lowercase textual ISIN")]
+    public async Task TypeCorruptedKeyCells_ProduceControlledInvalidFormatErrorWithoutPositions(string fixtureFile, string scenario)
+    {
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(fixtureFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Equal(1, gateway.CallCount);
+        Assert.False(string.IsNullOrWhiteSpace(scenario));
+    }
+
+    [Fact]
+    public async Task TypeCorruptedIsinCell_DoesNotSilentlyDropTheIsin()
+    {
+        // The exact acceptance-probe mutation: numerically typed first ISIN cell. Before the
+        // hardening this row was imported with Isin silently set to null; now the whole file
+        // must be rejected controlled — no partial truth, no silent data loss.
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.NumericIsinFile);
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("ISIN", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GoldenFixture_StillImportsWithEmptyIsinAndCountryRowsIntact()
+    {
+        // Non-vacuity anchor of the type matrix: legitimately empty optional cells (cash and
+        // settlement rows without ISIN/country) remain null and import fine — the hardening
+        // must not over-reject the verified original.
+        var (adapter, _) = CreateAdapter();
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.GoldenFile);
+
+        var snapshot = await adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway);
+
+        Assert.Equal(1290, snapshot.Positions.Count);
+        Assert.Equal(105, snapshot.Positions.Count(position => position.Isin is null));
+        Assert.Equal(100, snapshot.Positions.Count(position => position.Country is null));
+        Assert.All(snapshot.Positions, position =>
+        {
+            Assert.NotNull(position.Name);
+            Assert.NotNull(position.Currency);
+        });
+    }
 }

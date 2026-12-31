@@ -70,7 +70,7 @@ ergänzt, interpoliert oder geschätzt. Länderangaben sind Quell-Vollnamen (z. 
 |---|---|
 | `egress-timeout` / `egress-connection-failed` / `egress-policy-violation` / `egress-response-too-large` | Transportfehler der Gateway-Stelle |
 | `http-error-status` | Emittenten-Endpunkt antwortet nicht mit HTTP 200 |
-| `invalid-format` | Keine OLE/`.xls`-Datei, unparsebar/abgeschnitten, Sheet `Report` fehlt, nicht-numerische Gewichtung |
+| `invalid-format` | Keine OLE/`.xls`-Datei, unparsebar/abgeschnitten, Sheet `Report` fehlt, nicht-numerische Gewichtung, typveränderte Schlüsselzellen (numerisch/boolesch statt Text in ISIN/Name/Land/Währung, nicht-numerischer Stichtag), leere Pflichtfelder (Name, Währung) oder textuelle Positions-ISIN mit ungültiger ISO-6166-Form/Luhn-Prüfziffer |
 | `changed-columns` | Kopfzeile beginnt mit `ISIN`, aber die exakte Spaltenfolge weicht ab |
 | `missing-reference-date` | Kein verwertbarer Stichtag in der Quelle |
 | `empty-table` | Keine Positionszeilen |
