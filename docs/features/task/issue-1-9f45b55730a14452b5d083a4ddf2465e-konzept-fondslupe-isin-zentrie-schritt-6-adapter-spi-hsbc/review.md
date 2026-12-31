@@ -752,6 +752,19 @@ erfassbaren synchron kompilierbaren Framework-Fassaden wie `XmlUrlResolver`.
   und die komplette Produktivsuite bleiben unverändert grün. Es gibt damit keinen nachgewiesenen
   false positive der legitimen Adapter-Nutzung.
 
+### Coverage-Instrumentierung als Scan-Kontamination
+
+Der erste nach der Debug-/Release-Kalibrierung vollständig in die Testphase reichende CI-Coverage-Lauf zeigte eine zusätzliche, nicht quellcodebezogene Kontamination:
+`dotnet test --collect:"XPlat Code Coverage"` lässt Coverlet vorübergehend einen Tracker mit Datei-,
+Mutex- und Prozessbeendigungsinfrastruktur in die geladene Produktiv-DLL injizieren. Dieser Tracker ist
+Testinfrastruktur, aber adaptererreichbare Metadaten, wenn die Scanwurzeln instrumentiert werden; die
+Default-deny-Prüfung meldete ihn daher korrekt. Die Lösung ist keine Positivlistenaufweichung und keine
+Coverlet-Sonderausnahme: Das Testprojekt kopiert den Compileroutput beim Build als `Fondslupe.Web.adapterscan`
+unter einem Nicht-Moduldateinamen, den die Coverage-Instrumentierung nicht umschreibt. Der Architekturscan
+liest dieses byte-identische, uninstrumentierte Compilerartefakt. Dadurch bleibt der Beweis auf dem
+ausgelieferten Produktivoutput statt auf temporärem Testinstrumentations-IL; der exakte CI-Coverage-Lauf
+(325/325) ist zugleich die Regression dieses Isolationsmechanismus.
+
 ### Pflichtenheft für künftige Positivlisten-Erweiterungen
 
 1. Jede neue externe Type- oder Memberfreigabe muss einzeln in `PositiveExternalTypes` beziehungsweise

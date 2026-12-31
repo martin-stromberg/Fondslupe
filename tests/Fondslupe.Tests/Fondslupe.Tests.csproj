@@ -32,4 +32,18 @@
     </None>
   </ItemGroup>
 
+  <!--
+    Coverage instrumentation rewrites the loaded Fondslupe.Web.dll while tests execute.
+    The adapter architecture proof must inspect the compiler output rather than Coverlet's
+    temporary instrumentation helper, so the build keeps a byte-identical copy under a
+    non-assembly file name that coverage instrumentation does not treat as a module.
+  -->
+  <Target Name="CopyWebAssemblyForAdapterMetadataScan" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_AdapterMetadataScanAssembly Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'Fondslupe.Web' And '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+    </ItemGroup>
+    <Error Condition="'@(_AdapterMetadataScanAssembly)' == ''" Text="Fondslupe.Web.dll was not found among the copy-local references; the adapter metadata scan artifact cannot be produced." />
+    <Copy SourceFiles="@(_AdapterMetadataScanAssembly)" DestinationFiles="$(OutDir)Fondslupe.Web.adapterscan" SkipUnchangedFiles="false" />
+  </Target>
+
 </Project>

@@ -203,6 +203,7 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 |---|---|
 | `dotnet test Fondslupe.slnx --nologo --no-restore` (Debug) | **325/325 bestanden**, 0 Fehler, 0 übersprungen |
 | `dotnet test Fondslupe.slnx --configuration Release --nologo --no-restore` | **325/325 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --configuration Release --no-build --collect:"XPlat Code Coverage" --results-directory TestResults` (exakter CI-Coverage-Modus) | **325/325 bestanden**, 0 Fehler, 0 übersprungen; Scan nutzt das uninstrumentierte `Fondslupe.Web.adapterscan`-Compilerartefakt, keine Coverlet-Positivausnahme |
 | `npm run test:release` | **33/33 bestanden** |
 | `dotnet format Fondslupe.slnx --verify-no-changes --no-restore` | **sauber**, Exit 0 |
 | `git diff --check` | **sauber**, Exit 0 |

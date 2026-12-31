@@ -16,8 +16,11 @@ public sealed class AdapterMetadataScanTests
 
     private static string ProductionAssemblyPath()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Fondslupe.Web.dll");
-        Assert.True(File.Exists(path), $"The production assembly must exist beside the test assembly: {path}");
+        // Coverlet temporarily injects a file-writing tracker type into the loaded production
+        // DLL while coverage tests execute. The architecture proof must inspect the compiler
+        // output instead, so the test project preserves it under this non-module file name.
+        var path = Path.Combine(AppContext.BaseDirectory, "Fondslupe.Web.adapterscan");
+        Assert.True(File.Exists(path), $"The uninstrumented production assembly scan artifact must exist beside the test assembly: {path}");
         return path;
     }
 
