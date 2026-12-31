@@ -4,6 +4,51 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 5: ISIN-API-Vertrag ohne echte Emittentenabrufe
+
+### Neu
+
+- **Geschützte maschinelle ISIN-API:** `GET /api/funds/{isin}/holdings` und
+  `GET /api/funds/{isin}/status` nutzen die bestehende Client-Sicherheits-Pipeline mit
+  Bearer-Token und Scope `data:read`. Ablehnungen wegen fehlendem Scope, Widerruf oder
+  gesperrtem Clientstatus folgen den bestehenden 401/403- und Audit-Regeln.
+- **Persistente Wunschregistrierung:** Eine syntaktisch gültige, bislang unbekannte ISIN
+  wird genau einmal in der bestehenden SQLite-Fondstabelle als gewünscht registriert.
+  Wiederholte und parallele Anfragen erzeugen keine Duplikate; die Registrierung überlebt
+  einen Prozessneustart.
+- **Ehrliche Vertragszustände:** Ohne realen validierten Snapshot antwortet die API
+  nicht blockierend mit `state = "pending"` und
+  `reasonCode = "registered-no-retrieval-pipeline"` mit `holdingsAvailable = false`.
+  `positions` beziehungsweise `latestSnapshot`/`snapshot` bleiben ausdrücklich `null`;
+  ein leerer Datenbestand wird nicht als Portfolio ausgegeben.
+- **ISIN-Prüfung vor Persistenz:** Form und Luhn-Prüfziffer werden geprüft. Ungültige
+  Werte erzeugen `400` mit `INVALID_ISIN` und weder Registrierung noch Folgeverarbeitung.
+- **Kein Emittentennetz und kein Hintergrundauftrag:** Der Milestone besitzt nur eine
+  inerte zukünftige Retrieval-Naht. Die API stößt keinen Emittentenabruf, kein
+  Adapter-Lazy-Loading und keinen Hintergrund-Erstabruf an und behauptet keinen
+  adapterbasierten `unsupported`-Endzustand.
+- **Wahrheitsgemäße Snapshot-Ausgabe:** Existiert ausnahmsweise bereits ein realer
+  validierter Snapshot, werden nur dessen persistente Metadaten und Positionen ausgegeben;
+  fehlende optionale Positionsfelder werden nicht ergänzt.
+- **Kontrollierte Persistenzfehler:** Kann die Datenhaltung die Registrierung oder
+  Auswertung nicht abschließen, antwortet die API mit `503` und
+  `FUND_STORE_UNAVAILABLE`, statt einen fachlichen `pending`-Zustand vorzutäuschen.
+- **Konsumentenvertrag dokumentiert:** `docs/help/isin-api-vertrag.md` beschreibt
+  Grundfelder, Beispielantworten, Fehlersemantik und die ausdrückliche Milestone-Grenze.
+
+### Bewusste Grenze dieses Milestones
+
+Diese Zwischenversion ist ein Vertragsmeilenstein und keine fachlich nutzbare
+Holdings-Datenquelle. Es gibt weiterhin keine Emittentenadapter, keine echte
+Lazy-Loading-Pipeline, keinen automatischen Tageslauf und keine automatische
+Issue-Erstellung.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Reale Aktualisierung der bereitgestellten Testinstanz auf diesen Schrittstand nach dem
+  Owner-Merge sowie Nachweis der Registrierungs- und Wiederholungsabfrage durch einen
+  berechtigten Testclient ohne Emittentennetzzugriff.
+
 ## Unveröffentlicht — Schritt 4: Snapshot-, Validierungs- und Zustandskern
 
 ### Neu
