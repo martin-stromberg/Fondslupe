@@ -14,15 +14,12 @@ if (ClientCommandLineRunner.IsClientCommand(args))
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ASP.NET Core framework diagnostics can embed raw, attacker-controlled request paths in their
-// Debug/Trace messages: per-request Hosting diagnostics include the raw URL, routing diagnostics
-// (DfaMatcher candidate and static-asset constraint output) repeat the unmatched or matched request
-// path, static-file/static-asset resolution logs request paths and Kestrel bad-request or transport
-// diagnostics can contain escaped raw request-line bytes. A machine token can be placed in the URL
-// path before any middleware can canonicalize it, so these categories receive a hard Warning floor
-// that operator Trace/Debug configuration cannot undermine. Verbose logging remains fully available
-// for every other category. Application/security audit events remain in the dedicated SQLite audit trail.
-FrameworkPathLogFilterEnforcement.ApplyTo(builder.Services);
+// ASP.NET Core framework diagnostics can embed raw, attacker-controlled request paths in Debug/Trace
+// messages, exception text or cross-category log scopes before application middleware can canonicalize
+// them. Rather than trying to inventory every emitting category, every logger produced by the
+// dependency-injected logging factory masks the exact machine-token shape before entries or scopes reach
+// any provider. This preserves framework diagnostics while enforcing AK 3.1 at the ILogger sink boundary.
+MachineTokenLogSanitization.ApplyTo(builder.Services);
 
 var dataDirectory = FondslupePaths.ResolveDataDirectory(builder.Configuration, builder.Environment.ContentRootPath);
 var updateSettings = UpdateConfiguration.Load(builder.Configuration, dataDirectory);

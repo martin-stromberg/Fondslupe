@@ -33,7 +33,8 @@ internal sealed class UpdateApiTestHost : IDisposable
     public static UpdateApiTestHost Create(
         Action<FakeUpdater>? configureUpdater = null,
         bool useFixtureReleaseSource = false,
-        IReadOnlyDictionary<string, string?>? additionalConfiguration = null)
+        IReadOnlyDictionary<string, string?>? additionalConfiguration = null,
+        Action<IServiceCollection>? configureAdditionalServices = null)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "fondslupe-update-api-tests", Guid.NewGuid().ToString("N"));
         var updater = new FakeUpdater();
@@ -68,6 +69,7 @@ internal sealed class UpdateApiTestHost : IDisposable
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(logs);
+                configureAdditionalServices?.Invoke(services);
                 services.RemoveAll<IAutoUpdateOrchestrator>();
                 if (useFixtureReleaseSource)
                 {
@@ -204,10 +206,11 @@ internal sealed class FixtureEnvironment(string applicationDirectory) : IAutoUpd
 
 /// <summary>Captures every formatted server log message so secret-hygiene probes can prove absence of attacker-controlled content. The alias makes provider-specific filter rules (<c>Logging:Recording:LogLevel:*</c>) bind to this provider exactly the way <c>Logging:Console:LogLevel:*</c> binds to the aliased production console provider, so hostile provider-scoped configuration is exercised against the real .NET rule-selection path.</summary>
 [Microsoft.Extensions.Logging.ProviderAlias("Recording")]
-internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILoggerProvider
+internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ISupportExternalScope
 {
     private readonly object _gate = new();
     private readonly List<string> _messages = [];
+    private Microsoft.Extensions.Logging.IExternalScopeProvider _scopeProvider = new Microsoft.Extensions.Logging.LoggerExternalScopeProvider();
 
     public IReadOnlyList<string> Snapshot()
     {
@@ -219,9 +222,17 @@ internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILo
 
     public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new Logger(categoryName, this);
 
+    public void SetScopeProvider(Microsoft.Extensions.Logging.IExternalScopeProvider scopeProvider)
+    {
+        _scopeProvider = scopeProvider;
+    }
+
     public void Dispose()
     {
     }
+
+    private IDisposable Push<TState>(TState state)
+        where TState : notnull => _scopeProvider.Push(state);
 
     private void Add(string message)
     {
@@ -231,10 +242,33 @@ internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILo
         }
     }
 
+    private string RenderCurrentScopes()
+    {
+        var scopes = new List<string>();
+        _scopeProvider.ForEachScope(static (scope, rendered) => rendered.Add(DescribeScope(scope)), scopes);
+        return scopes.Count == 0 ? string.Empty : "|scopes:" + string.Join("=>", scopes);
+    }
+
+    private static string DescribeScope(object? scope)
+    {
+        if (scope is null)
+        {
+            return string.Empty;
+        }
+
+        var rendered = scope.ToString() ?? string.Empty;
+        if (scope is IEnumerable<KeyValuePair<string, object?>> items)
+        {
+            rendered += "{" + string.Join(",", items.Select(item => item.Key + "=" + item.Value)) + "}";
+        }
+
+        return rendered;
+    }
+
     private sealed class Logger(string category, RecordingLoggerProvider sink) : Microsoft.Extensions.Logging.ILogger
     {
         public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
+            where TState : notnull => sink.Push(state);
 
         public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
 
@@ -245,7 +279,7 @@ internal sealed class RecordingLoggerProvider : Microsoft.Extensions.Logging.ILo
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            sink.Add(category + "|" + logLevel + "|" + formatter(state, exception) + (exception is null ? string.Empty : "|" + exception));
+            sink.Add(category + "|" + logLevel + "|" + formatter(state, exception) + (exception is null ? string.Empty : "|" + exception) + sink.RenderCurrentScopes());
         }
     }
 }

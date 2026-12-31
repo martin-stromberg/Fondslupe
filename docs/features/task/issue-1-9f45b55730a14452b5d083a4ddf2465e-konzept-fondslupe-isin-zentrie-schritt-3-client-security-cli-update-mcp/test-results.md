@@ -192,3 +192,27 @@ Gegenbeweis wiederholt: Bei deaktivierter `ApplyTo`-Registrierung schlugen beide
 Live-Gegenprobe Release-Build (Production, Loopback, reale Kestrel/Console-Pipeline, exakte Reproduktions-Umgebungsvariablen `Logging__Console__LogLevel__Microsoft.AspNetCore=Trace` und `Logging__LogLevel__Microsoft.AspNetCore.R*uting.Matching.DfaMatcher=Trace`): beide Token-Proben HTTP 401, Token 0-mal im 20-KiB-Console-Mitschnitt; zugleich 94 `dbug: Microsoft.AspNetCore.*`-Zeilen und `trce:`-Zeilen nicht geklemmter Kategorien im Mitschnitt — feindliche Konfiguration nachweislich aktiv, Klemme wirksam.
 
 Gesamtlauf nach Korrekturrunde 4: `dotnet test Fondslupe.slnx --configuration Release --no-restore`: **133/133 bestanden, 0 Fehler, 0 uebersprungen** (zuvor 132). `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: sauber.
+
+## Owner-autorisierte Finalkorrektur (Senken-Sanitization AK 3.1)
+
+Die Architektur- und Problemdokumentation liegt in `ak-3-1-log-hygiene-senken-sanitization.md`. Hier nur der Testbefund.
+
+| Probe | Test/Nachweis | Ergebnis |
+|-------|---------------|----------|
+| Klartext-Pfad `/mcp/<tokenförmig>` bei exakten Trace-Kategorieeinstellungen, provider-spezifischen Breit-/Catch-all-Regeln, Wildcards und `IncludeScopes` | `ForcedTraceLoggingWithScopes_RequestPathToken_IsMaskedInEveryLogEntry` | Bestanden: HTTP 401, jedes exakte Prüftoken 0-mal im Mitschnitt; `RequestPath:/mcp/flup_***` und SpanId nachweislich sichtbar |
+| `%0a`/`%0A`, `%2f`/`%2F`, Escape-Byte-Pfadvarianten | Derselbe Test | Bestanden: 0-mal |
+| Provider-/Wildcard-Bindungsschärfe und Rückgewinn der Diagnostik | `HostileProviderAndWildcardRules_BindThroughStockRuleSelection_WithoutBreakingSanitization` | Bestanden: bei gepinntem Default beweisen positive Sichtungen die aktiven Regeln; harmlose DfaMatcher-Debugdiagnostik fließt wieder, tokenförmiger Wert ist maskiert |
+| Matrix: Klartextnachricht, mehrere Tokens pro Zeile, Exception plus Inner Exception, String-Scope, strukturierter Scope, ungeklemmte Information-Kategorie, tokenähnliche Nicht-Treffer | `Matrix_MessageStateScopesAndExceptions_AreMasked_AndNonTokenShapesSurvive` | Bestanden: alle echten Tokenformen 0-mal, `flup_***` sichtbar, zu kurze/falsches Alphabet/kein Präfix bleiben unverändert |
+| Activity-Tags/Baggage bei ausdrücklich aktiviertem Tracking | `ActivityTagsAndBaggage_AreSanitized_WhenActivityTrackingIncludesThem` | Bestanden |
+| DI-Totalität: Einzelauflösung `ILoggerFactory`, `IEnumerable<ILoggerFactory>`, konkrete `LoggerFactory`, `ILogger<T>` | `DependencyInjection_ExposesOnlyTheSanitizingFactory` | Bestanden: genau eine sanitizing Fabrik, konkrete Stock-Fabrik nicht auflösbar |
+| Mitschnitt-Nichtblindheit | `RecordingProviderCounterproof_UnsanitizedStockFactory_CanExposeToken` plus manueller Gegenbeweis mit auskommentierter Registrierung | Bestanden/rot wie erwartet: Der Provider kann unmaskierte Tokens grundsätzlich sehen; ohne Sanitization schlug der Haupttest mit Tokenfunden in Hosting-, Routing- und Scope-Einträgen fehl |
+| Scope-realistischer Mitschnitt | `RecordingLoggerProvider` implementiert `ISupportExternalScope` und reicht `BeginScope` real durch | Geschlossene Testlücke aus der Finalverifikation |
+
+Live-Kestrel-Proben auf Release-Build in Production mit Loopback und temporärem Datenverzeichnis; nur ungültige tokenförmige Prüfstrings, keine realen Tokens:
+
+| Umgebung | Ergebnis |
+|---|---|
+| `Logging__Console__IncludeScopes=true`, `Logging__LogLevel__Microsoft.AspNetCore.Http.Result=Information` | HTTP 401, Prüftoken **0-mal**, `flup_***` 6-mal, `RequestPath:/mcp/flup_***` 4-mal, 19 Info-Zeilen, 10 SpanId-Vorkommen |
+| `Logging__Console__IncludeScopes=true`, `Logging__Console__LogLevel__Microsoft.AspNetCore=Trace` | HTTP 401, Prüftoken **0-mal**, `flup_***` 16-mal, `RequestPath:/mcp/flup_***` 10-mal, 118 Debug- und 17 Trace-Zeilen |
+
+Gesamtlauf nach der Finalkorrektur: `dotnet test Fondslupe.slnx --configuration Release --nologo --no-restore`: **137/137 bestanden, 0 Fehler, 0 übersprungen**. `npm run test:release`: **22/22**. `dotnet format Fondslupe.slnx --verify-no-changes --no-restore`: Exit 0.
