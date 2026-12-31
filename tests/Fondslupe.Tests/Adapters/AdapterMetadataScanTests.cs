@@ -110,6 +110,76 @@ public sealed class AdapterMetadataScanTests
         Assert.Contains(violations, violation => violation.Contains("Activator.CreateInstance", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Final-round probe: the executable HTTP client hides in a helper type in
+    /// Fondslupe.Web.Infrastructure, outside the adapter namespace. The scan must find it through
+    /// the assembly-wide pass itself, not through a single-type adapter-scope convenience scan.
+    /// </summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsHttpHelperOutsideAdapterNamespace()
+    {
+        var violations = AssemblyWideProbeViolations();
+        Assert.Contains(violations, violation =>
+            violation.Contains("AssemblyWideHttpHelperProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Net", StringComparison.Ordinal));
+    }
+
+    /// <summary>Final-round probe: NativeLibrary.TryLoad/GetExport is native loading without DllImport metadata.</summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsNativeLibraryLoadingOutsideAdapterNamespace()
+    {
+        var violations = AssemblyWideProbeViolations();
+        Assert.Contains(violations, violation =>
+            violation.Contains("AssemblyWideNativeLibraryProbe", StringComparison.Ordinal)
+            && violation.Contains("NativeLibrary", StringComparison.Ordinal));
+    }
+
+    /// <summary>Non-HTTP regression: Ping proves the scan does not depend on an enumerable denylist of client types.</summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsNonHttpNetworkCapabilityOutsidePassiveInventory()
+    {
+        var violations = AssemblyWideProbeViolations();
+        Assert.Contains(violations, violation =>
+            violation.Contains("AssemblyWidePingProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Net.NetworkInformation.Ping", StringComparison.Ordinal));
+    }
+
+    /// <summary>Final-round probe: HttpClient exists only as a generic argument of an otherwise neutral shell.</summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsNetworkTypeInsideGenericArgument()
+    {
+        var violations = AssemblyWideProbeViolations();
+        Assert.Contains(violations, violation =>
+            violation.Contains("AssemblyWideGenericInstantiationProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Net.Http.HttpClient", StringComparison.Ordinal));
+    }
+
+    /// <summary>Custom-attribute regression: a typeof() argument is metadata surface even when no executable IL references the type.</summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsNetworkTypeInsideAttributeArgument()
+    {
+        var violations = AssemblyWideProbeViolations();
+        Assert.Contains(violations, violation =>
+            violation.Contains("AssemblyWideAttributeTypeProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Net.Http.HttpClient", StringComparison.Ordinal));
+    }
+
+    /// <summary>Direct single-type proof that generic arguments are part of the strict scan surface.</summary>
+    [Fact]
+    public void ScanSingleType_DetectsNetworkTypeInsideGenericArgument()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Web.Infrastructure.AssemblyWideGenericInstantiationProbe");
+        Assert.Contains(violations, violation => violation.Contains("System.Net.Http.HttpClient", StringComparison.Ordinal));
+    }
+
+    private static IReadOnlyList<string> AssemblyWideProbeViolations()
+        => AdapterMetadataScan.FindAssemblyWideViolations(
+            TestAssemblyPath(),
+            "Fondslupe.Web.Adapters.IIssuerEgressGateway",
+            "Fondslupe.Web.Infrastructure.AssemblyWide");
+
     /// <summary>Negative control: the legitimate adapter shape scans clean — no over-rejection.</summary>
     [Fact]
     public void Scan_AcceptsLegitimateAdapterShape()

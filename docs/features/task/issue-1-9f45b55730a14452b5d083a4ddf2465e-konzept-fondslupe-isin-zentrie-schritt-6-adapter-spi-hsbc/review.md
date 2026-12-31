@@ -312,3 +312,159 @@ Leerzeichen ersetzt. Vorgehen exakt nach der vom Prüfer verifizierten Methode:
   unbereinigte Fixture-Version. Eine nachträgliche Historienumschreibung ist destruktiv und
   wurde nicht vorgenommen; die Bereinigung gilt für den Repository-Bestand ab diesem Commit.
   Der Personenname und die E-Mail werden in keinem committed Artefakt erneut dokumentiert.
+
+---
+
+# Korrektur-Durchlauf 3 (finale Abnahme Abweichungen 1/2/3 + autorisierte Architekturprüfung) — 2026-12-31
+
+## Aufgabe 0: Architekturprüfung des eigenen OLE/BIFF-Parsers — Ergebnis und Begründung
+
+**Ergebnis:** Kein Ersatz durch einen zweiten vollständigen Excel-/OLE-Parser und kein Formatwechsel.
+Der Guard bleibt ein sehr kleiner, zweckreduzierter Container-Extractor plus FORMULA-Recordscan,
+wurde aber von einer interpretierenden OLE-Implementierung auf hart abgelehnte Mehrdeutigkeit und
+eingabeproportional begrenzte Allocationen umgestellt. Diese Entscheidung folgt nicht aus
+Bequemlichkeit, sondern aus der Prüfung der vier autorisierten Alternativen:
+
+1. **Vergleichs-Neuparsing verworfen.** Eine zweite Bibliothek (näher geprüft: NPOI/HSSF) könnte
+   Formelzellen zwar als solche erkennen, bringt aber ihrerseits einen vollständigen OLE/BIFF-Parser
+   als neue große Angriffsfläche in den Produktivpfad. Hinzu kommt ein Abhängigkeitsrisiko:
+   Die aktuelle NPOI-2.8-Binärline trägt eine Open-Source-Maintenance-Fee-EULA für
+   umsatzgenerierende Nutzung; die letzte eindeutig unbelastete Apache-2.0-Linie ist 2.7.x und
+   damit bewusst nicht der neue, aktuell gepflegte Produktivpfad. Zwei komplexe Parser erzeugen
+   außerdem eine neue Klasse von Kompatibilitätsdiskrepanzen bei legitimen Dateien. Für die
+   eigentlich gefährliche Form (Formel mit korrektem Cache) hilft ein Wertevergleich nicht: Der
+   Cache ist bewusst wertebenen-identisch. Eine zweite ExcelDataReader-Lesung kann ebenfalls nicht beweisen, welche
+   physischen Streambytes die erste Lesung ausgewählt hat; die bibliotheksinterne Auswahl ist nicht
+   als eigenständiger Bytevergleich zugänglich. Diskrepanz zwischen Zellwerten ist daher kein
+   Ersatz für die Strukturfeststellung „FORMULA-Record vorhanden".
+2. **Normalisierungs-Umkehrschluss verworfen.** Er ist logisch unmöglich: Die bereits in Durchlauf 2
+   verifizierte Typmatrix zeigt, dass eine cache-tragende Formel zellweise **null Differenzen** zu
+   einer getippten Zelle haben kann. Konsistenz auf Werteebene schließt eine Formel folglich nicht aus.
+3. **Formatwechsel verworfen.** Die HSBC-Download-Adresse wurde erneut recherchiert:
+   `holdings.csv` und `holdings.xlsx` liefern 404; ein `format=csv`-Parameter wird ignoriert und
+   liefert weiterhin ein OLE/BIFF-Dokument. Es gibt keine dokumentierte robustere Alternativquelle
+   an diesem Endpunkt. Ein selbst erfundener Format-/Quellenwechsel wäre zudem fachlich eine andere
+   Quelle und nicht mit AK 6.2/6.5 vereinbar.
+4. **Radikale Vereinfachung umgesetzt.** Der verbleibende Guard hat keine freie OLE-Semantik mehr:
+   Er akzeptiert nur eine eindeutige Workbook-/Book-Streamobjektauswahl im erwarteten
+   Root/Verzeichnislayout, exakt deklarierte und physikalisch mögliche FAT/DIFAT-Strukturen,
+   deduplizierte Sektorverweise, zyklenfreie Ketten und eine harte FAT-Obergrenze. Allocationen
+   sind damit linear zur bereits im Speicher liegenden Eingabe statt deklarativ multiplizierbar.
+   Der BIFF-Teil ist weiterhin nur ein längenpräfixierter Recordwalk ohne Rekursion,
+   interpretierte Formelgrammatik oder dynamische Struktur.
+
+Begründung der verbleibenden Ausschlusslage: Die Quellinspektion von ExcelDataReader 3.9
+zeigt abweichend von der pauschalen Baumannahme eine lineare `FindEntry`-Suche über alle
+Verzeichniseinträge mit `OrdinalIgnoreCase`, ohne Objekttyp- oder Baumerreichbarkeitsprüfung;
+`RootEntry` ist dort ebenfalls schlicht der erste Verzeichnisslot. Bei genau einem akzeptierten
+`Workbook`/`Book`-Streamobjekt im erwarteten Rootlayout liest der Guard daher zwingend dieselben
+Bytes wie der produktive Reader. Abweichende Baum-/Verwaist-/Objekttyp-Semantiken existieren nur
+bei Mehrdeutigkeit oder Containerkorruption, und genau diese wird jetzt fail-closed verworfen
+statt ratend aufgelöst. Die früheren amplifizierenden Wachstumspunkte (DIFAT-Wiederholungen,
+FAT-Relektüre, Kettenzyklen) sind entweder vor der ersten vergrößernden Allocation strukturell
+unmöglich oder werden beim ersten Wiedersehen eines Sektors abgebrochen. Der Guard beansprucht
+ausdrücklich **keine** vollständige OLE-Implementierung; jede nicht eindeutige Struktur ist
+Korruption. Das ist hier fachlich tragbar, weil die verifizierte HSBC-Quelle maschinell erzeugte,
+einfache Arbeitsmappen ohne Formeln liefert.
+
+## Abweichung 1 (OLE-Verzeichnisduplikat/FORMULA-Bypass)
+
+Umsetzung in `src/Fondslupe.Web/Adapters/BiffWorkbookStructureGuard.cs`: akzeptierte Streamnamen
+werden verzeichnisweit über alle Verzeichnisobjekte gezählt. Bereits ein zweiter akzeptierter
+`Workbook`-/`Book`-Eintrag — unabhängig davon, ob er baumerreichbar, verwaist oder später in
+linearer Reihenfolge steht — ist ein kontrollierter `invalid-format`-Fehler. Ein akzeptiert
+benanntes Nicht-Streamobjekt und ein Verzeichnis ohne führende einzelne Root werden ebenfalls
+verworfen, weil ExcelDataReader den ersten linearen Namenstreffer ohne Objekttypprüfung und den
+ersten Verzeichnisslot als Root verwendet. Es gibt kein „letzter Treffer gewinnt" und keine
+abweichende Mini-Stream-Auswahl mehr. Bei genau einem eindeutigen Streamobjekt deckt sich die
+Auswahl mit der produktiv verwendeten ExcelDataReader-Auswahl.
+
+Regression mit der exakten Prüfer-Probe als committed, personenmetadatenfreiem Strukturartefakt
+(`tests/Fondslupe.Tests/Holdings/Fixtures/hsbc-ole-duplicate-workbook-formula-probe.xls`,
+SHA-256 `7a7db8c8d72d206c556772a699fce0710672f132f308c04f983c20edf67c3d57`; reproduzierbar durch
+`generate-ole-structure-probes.py`):
+
+- baumerreichbarer erster Workbook-Stream: 212992 Bytes, der gültige Workbook-Stream der
+  cache-tragenden Formel-Fixture, genau ein FORMULA-Record bei Stream-Offset 57337
+  (Container-Rohoffset 57849, exakt die Zahl der Abnahmebeschreibung);
+- späterer verwaister zweiter Verzeichniseintrag mit demselben Namen: neutraler 4096-Byte-Stream;
+- unabhängige xlrd-Verifikation: einziger baumsichtbarer `Workbook`-Stream, 1297×8 Zellen,
+  Apple-Zeile unverändert (`US0378331005`, `Apple Inc`, `5.95402`) — der Angriff wäre ohne den
+  Duplikat-Fail-close also nicht vakuum;
+- Produktivtest `DuplicateWorkbookDirectoryEntry_FailsClosedInsteadOfScanningTheOrphanedNeutralStream`:
+  kontrolliertes `invalid-format` mit Duplikatdiagnose, exakt ein Gateway-Abruf, kein Import;
+- ergänzende Selektionsregressionen: ein speichergetypter Workbook-Eintrag und ein Verzeichnis
+  ohne führende Root werden fail-closed verworfen, statt eine andere Stream-/Mini-Stream-Sicht
+  als ExcelDataReader zu erzeugen.
+
+## Abweichung 2 (DIFAT/FAT-Speicher-Amplifikation)
+
+Umsetzung am selben Guard:
+
+- physische Sektorzahl und Datei-Sektoralignment werden zuerst bestimmt; `fatSectorCount` darf weder
+  null noch größer als die physikalisch vorhandene Sektorzahl sein;
+- die benötigte DIFAT-Kettenlänge wird aus der deklarierten FAT-Sektorzahl exakt berechnet und mit
+  `difatSectorCount` verglichen; zusätzliche oder fehlende Kettenglieder sind Korruption;
+- FAT- und DIFAT-Sektoren müssen innerhalb der Datei liegen, eindeutig sein und sich nicht
+  überschneiden; Wiederholungen werden nicht dedupliziert-toleriert, sondern fail-closed verworfen;
+- die dekodierte FAT hat eine harte Obergrenze von 1.048.576 Einträgen (vier MiB) und ist durch die
+  physische Eingabegröße zusätzlich deutlich kleiner; Allocation erfolgt erst nach allen diesen
+  Strukturprüfungen als fest dimensioniertes Array;
+- reguläre Ketten und Mini-Ketten benutzen jetzt Visited-Mengen: Der erste bereits gesehene Sektor
+  bricht ab, sodass selbst zyklische FAT-Inhalte keine wiederholte Ausgabe aufblasen können;
+- die Mini-FAT-Länge muss exakt ihrer deklarierten Sektorzahl entsprechen.
+
+Regression `DifatSelfLoopAmplificationProbe_FailsBeforeAllocationGrowth` benutzt die Prüferform:
+4608 Bytes, 4096-Byte-Sektoren, maximale FAT-Sektorzahl, DIFAT-Self-loop und wiederholte Referenzen.
+Der Test erwartet nicht nur irgendeine äußere Fehlerhülle, sondern die frühe physikalische
+Strukturdiagnose plus harte Laufzeit- (`<2s`) und per-Thread-Allocationsgrenze (`<16MiB`). Der
+gemessene gefilterte Lauf der zentralen OLE-Regressionen lag bei etwa 40 ms.
+
+## Abweichung 3 (Metadatenscan assemblyweit, generische Argumente, Positivliste)
+
+Umsetzung in `tests/Fondslupe.Tests/Adapters/AdapterMetadataScan.cs`:
+
+- Der assemblyweite Scan läuft jetzt über **alle** Typen von `Fondslupe.Web.dll`, nicht mehr nur
+  adapterpräfixierte Typen. Hilfstypen in `Fondslupe.Web.Infrastructure` oder anderen produktiven
+  Namespaces sind damit gleichermaßen Beweisfläche.
+- Scanoberfläche erweitert: Basistypen, Interfaces, Attribute samt Konstruktorreferenzen und
+  `typeof()`-Argumenten, Properties, Events, generische Typ- und Methodenargumente, generische
+  Constraints, Feldtypen, Methodensignaturen inklusive Parameter-/Rückgabeattribute, lokale
+  Variablen, Exception-Handler-Typen und sämtliche IL-Methoden-/Feld-/Typoperanden.
+  `GetElementType()` reduziert generische Instanzen nicht mehr auf die offene Hülle, weil jede
+  Typreferenz rekursiv expandiert wird.
+- Assemblyweit ist jede `System.Net*`-Referenz außerhalb der einen Gateway-Type verboten, mit
+  exakt zwei inventarisierten passiven Ausnahmen (`System.Net.IPAddress` und
+  `System.Net.Sockets.AddressFamily`) für Loopback-/CIDR-Wertlogik. Das ist bewusst eine
+  Positivliste statt einer Denylist bekannter Clienttypen; selbst ein nicht enumerate-abhängiger
+  Typ wie `System.Net.NetworkInformation.Ping` fällt darunter. Ebenfalls assemblyweit verboten:
+  `NativeLibrary` unabhängig von `DllImport`, `Process.Start`/`ProcessStartInfo`, Reflection-Emit/
+  AssemblyLoadContext/DispatchProxy, dynamischer Dispatch und P/Invoke. Die Adapterscope-
+  Totalsperre bleibt davon unberührt zusätzlich streng.
+- Inventur und oberflächenspezifische Positivliste:
+  - `System.Net.Http*` ausschließlich in `Fondslupe.Web.Adapters.HttpIssuerEgressGateway`;
+  - Verdrahtung der konkreten Gateway-Type ausschließlich im Composition Root `Program`;
+  - `msTools.Updater` ausschließlich in den inventarisierten Update-Brücken `Program`,
+    `UpdateOrchestrationService`, `UpdateInstallationReconciler` und
+    `RollbackAwareUpdateScriptGenerator` (die eigentliche Release-Download-Implementierung liegt
+    bewusst in dieser externen Update-Bibliothek);
+  - keine weitere direkte produktive Netznutzung gefunden. `NetworkBinding`,
+    `ClientIpRuleMatcher`, `ClientSecurityStore` und `ClientAccessEvaluator` verwenden passive
+    `IPAddress`/`AddressFamily`-Werte ohne Egressfähigkeit; `Process.GetCurrentProcess` im
+    Update-Lock ist Prozessintrospektion, kein Prozessstart; die `System.Reflection.Assembly`-
+    Referenzen in UI-/Updateskriptcode sind keine dynamische Lademethode und bleiben nur solange
+    zulässig, wie keine verbotene Lade-/Invoke-Referenz hinzukommt.
+- Regressionen mit den finalen Prüfer-Proben als kompilierte, niemals ausgeführte Typen in
+  `Fondslupe.Web.Infrastructure`: verwalteter HTTP-Umweg über cross-file globalen Alias,
+  `NativeLibrary.TryLoad/GetExport/Free` ohne P/Invoke-Attribut, neutrale generische Hülle mit
+  `HttpClient` ausschließlich im generischen Argument, nicht-HTTP-Netzfähigkeit (`Ping`) und
+  `HttpClient` ausschließlich in einem `typeof()`-Attributargument. Alle werden durch den
+  assemblyweiten Scan erkannt; zusätzlich beweist ein direkter Single-Type-Test die generische
+  Expansion. Die Produktiv-Assembly selbst scannt weiterhin sauber, was zugleich der Positivanker
+  gegen Überrejecting der zwei inventarisierten passiven `System.Net`-Werttypen ist.
+
+Ehrliche Restgrenze: Der Beweis gilt für die kompilierte Produktiv-Assembly und die explizit
+inventarisierte externe Update-Brücke. Er scannt nicht transitiv den maschinellen Code aller
+Drittbibliotheken; neue Produktivabhängigkeiten bleiben deshalb weiterhin Review-/Release-Gegenstand
+und dürfen nicht als implizit bewiesen gelten. Innerhalb der Assembly ist die frühere
+Namespace-Indirektionslücke dagegen geschlossen.

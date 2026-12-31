@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using Fondslupe.Tests.Holdings;
 using Fondslupe.Web.Adapters;
@@ -278,6 +279,149 @@ public sealed class HsbcHoldingsAdapterTests
         Assert.Equal("invalid-format", exception.ErrorCode);
         Assert.Equal(1, gateway.CallCount);
         Assert.False(string.IsNullOrWhiteSpace(scenario));
+    }
+
+    /// <summary>
+    /// Exact final-acceptance OLE probe: the tree-reachable Workbook stream is the valid
+    /// 212992-byte workbook of the cached-formula fixture and contains one FORMULA record; a
+    /// later orphaned duplicate directory entry carries the same accepted name but points to a
+    /// neutral 4096-byte stream. ExcelDataReader/xlrd select the former, while the old linear
+    /// last-match guard scanned the latter and allowed a full import. Duplicate accepted stream
+    /// names are ambiguous container corruption and must fail closed before reader selection.
+    /// </summary>
+    [Fact]
+    public async Task DuplicateWorkbookDirectoryEntry_FailsClosedInsteadOfScanningTheOrphanedNeutralStream()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        Assert.Equal(220160, probe.Length);
+        Assert.Equal(2, CountByteSequence(probe, Encoding.Unicode.GetBytes("Workbook")));
+        Assert.Equal(new byte[] { 0x06, 0x00, 0x19, 0x00 }, probe.Skip(57849).Take(4).ToArray());
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("duplicate workbook stream", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Companion selection probe: ExcelDataReader 3.9's FindEntry does not check whether the
+    /// matching directory object is a stream. A storage-typed Workbook object therefore selects
+    /// bytes just like a stream, while a type-filtering guard would skip it and scan the later
+    /// neutral duplicate. The strict reader must reject the object type instead of scanning on.
+    /// </summary>
+    [Fact]
+    public async Task NonStreamWorkbookDirectoryEntry_FailsClosedInsteadOfBeingSkipped()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        var directorySector = (int)BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(48, 4));
+        var firstWorkbookEntryOffset = 512 + (directorySector * 512) + 128;
+        probe[firstWorkbookEntryOffset + 66] = 1; // STGTY_STORAGE: same name/location, no longer a stream object
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("not a stream object", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// ExcelDataReader treats the first directory slot as RootEntry even when its object type is
+    /// wrong. Because the mini-stream container is selected through that slot, searching for a
+    /// later type-5 root would be another guard/reader divergence. The strict subset rejects the
+    /// malformed root layout instead.
+    /// </summary>
+    [Fact]
+    public async Task DirectoryWithoutLeadingRootEntry_FailsClosedInsteadOfDivergingOnMiniStreamSelection()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.OleDuplicateWorkbookFormulaProbeFile);
+        var directorySector = (int)BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(48, 4));
+        var rootEntryOffset = 512 + (directorySector * 512);
+        probe[rootEntryOffset + 66] = 2; // first slot is no longer the required root object
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("does not start with its single root entry", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Exact final-acceptance amplification shape: 4608 bytes total, 4096-byte sectors, a
+    /// maximal FAT sector count and a DIFAT self-loop/repeated sector references. The old reader
+    /// multiplied one physical sector into roughly a billion FAT entries before any controlled
+    /// error. The correction must reject the physically impossible declaration before growth;
+    /// the time and per-thread allocation assertions make a regression visible instead of only
+    /// proving that some outer exception eventually occurs.
+    /// </summary>
+    [Fact]
+    public async Task DifatSelfLoopAmplificationProbe_FailsBeforeAllocationGrowth()
+    {
+        var (adapter, _) = CreateAdapter();
+        var probe = CreateDifatAmplificationProbe();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("physically contains", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(elapsed < TimeSpan.FromSeconds(2), $"DIFAT probe took too long: {elapsed}");
+        Assert.True(allocated < 16 * 1024 * 1024, $"DIFAT probe allocated {allocated} bytes before failing");
+    }
+
+    private static int CountByteSequence(byte[] bytes, byte[] sequence)
+    {
+        var count = 0;
+        for (var offset = 0; offset + sequence.Length <= bytes.Length; offset++)
+        {
+            if (bytes.AsSpan(offset, sequence.Length).SequenceEqual(sequence))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static byte[] CreateDifatAmplificationProbe()
+    {
+        var probe = new byte[4608];
+        probe[0] = 0xD0;
+        probe[1] = 0xCF;
+        probe[2] = 0x11;
+        probe[3] = 0xE0;
+        probe[4] = 0xA1;
+        probe[5] = 0xB1;
+        probe[6] = 0x1A;
+        probe[7] = 0xE1;
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(24, 2), 0x003E);
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(26, 2), 0x0004);
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(28, 2), 0xFFFE);
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(30, 2), 12);
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(32, 2), 6);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(44, 4), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(48, 4), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(56, 4), 4096);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(60, 4), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(64, 4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(68, 4), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(72, 4), 1024);
+        for (var index = 0; index < 109; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(76 + (index * 4), 4), 0);
+        }
+
+        return probe;
     }
 
     [Fact]

@@ -74,6 +74,7 @@ internal static class AdapterFixture
     public const string FormulaUncachedIsinFile = "hsbc-mutated-formula-uncached-isin.xls";
     public const string FormulaCachedIsinFile = "hsbc-mutated-formula-cached-isin.xls";
     public const string FormulaCachedWeightFile = "hsbc-mutated-formula-cached-weight.xls";
+    public const string OleDuplicateWorkbookFormulaProbeFile = "hsbc-ole-duplicate-workbook-formula-probe.xls";
 
     public static byte[] Load(string fileName)
     {

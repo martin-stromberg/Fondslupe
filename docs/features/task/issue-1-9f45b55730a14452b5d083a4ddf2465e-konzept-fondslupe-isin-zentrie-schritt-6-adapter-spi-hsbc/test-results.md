@@ -120,3 +120,31 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 | WinHTTP-P/Invoke (`DllImport`) | erkannt am Methodenattribut `IsPInvokeImpl` |
 | Reflection-Kette `Type.GetType` + `Activator.CreateInstance` | beide Methodenreferenzen erkannt |
 | Legitime Adapterform (nur Gateway-Interface) | sauber — kein Überrejecting |
+
+---
+
+## Korrektur-Durchlauf 3 (2026-12-31, finale Abnahme Abweichungen 1/2/3 + Architekturprüfung)
+
+| Prüfung | Ergebnis |
+|---|---|---|
+| `dotnet test` (vollständig, Debug) | **298/298 bestanden**, 0 Fehler, 0 übersprungen |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format --verify-no-changes` | **sauber**, Exit 0 |
+| `git diff --check` | **sauber**, Exit 0 |
+| `dotnet list package --vulnerable --include-transitive` | keine anfälligen Pakete gemeldet |
+
+### Neue Tests des dritten Korrekturdurchlaufs (10 netto)
+
+| Testdatei | Tests | Inhalt |
+|---|---|---|
+| `HsbcHoldingsAdapterTests` | +4 | Exakte OLE-Duplikatprobe verwirft fail-closed; Nicht-Stream-Workbook-Objekt verwirft fail-closed; Verzeichnis ohne führende Root verwirft fail-closed; exakte 4608-Byte-DIFAT-Self-loop-Amplifikationsprobe mit harter Laufzeit- (`<2s`) und Allokationsgrenze (`<16MiB`) |
+| `AdapterMetadataScanTests` | +6 | Assemblyweite Erkennung eines HTTP-Hilfstyps außerhalb des Adapter-Namespace, `NativeLibrary` ohne `DllImport`, `HttpClient` als generischem Argument (assemblyweit und direkt), nicht enumerate-abhängiger `Ping`-Netzfähigkeit sowie `HttpClient` in einem `typeof()`-Attributargument |
+
+### Unabhängige Probe-Verifikation des dritten Korrekturdurchlaufs
+
+| Nachweis | Ergebnis |
+|---|---|
+| Generator-Reproduzierbarkeit | `generate-ole-structure-probes.py` erzeugt die committed OLE-Duplikatprobe byteidentisch erneut |
+| OLE-Duplikatprobe | SHA-256 `7a7db8c8d72d206c556772a699fce0710672f132f308c04f983c20edf67c3d57`; einziger baumsichtbarer Workbook-Stream 212992 Bytes, xlrd 1297×8, Apple-Zeile unverändert, genau ein FORMULA-Record bei Stream-Offset 57337 (Container-Rohoffset 57849); zweiter verwaister Workbook-Verzeichniseintrag zeigt auf neutralen 4096-Byte-Stream |
+| DIFAT-Amplifikationsprobe | kontrolliertes `invalid-format` mit früher physikalischer Diagnose; gefilterter OLE-Regressionslauf etwa 40 ms statt Milliarden FAT-Einträgen |
+| Produktiv-Metadatenscan | Produktiv-Assembly scannt sauber; legitime passive `IPAddress`/`AddressFamily`-Wertnutzung bleibt bestehen, während HTTP-/Ping-/NativeLibrary-/Generika-/Attributproben erkannt werden |

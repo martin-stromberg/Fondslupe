@@ -61,11 +61,12 @@ internal static class BiffWorkbookStructureGuard
 }
 
 /// <summary>
-/// Minimal, strictly bounded reader for OLE compound documents (CFB), sufficient to extract a
-/// single named stream. Implements the full sector mechanics — regular FAT chains, the mini
-/// stream/mini-FAT for small streams, version-4 sector sizes and DIFAT chains — so any document
-/// ExcelDataReader can open is read here as well. Every structural inconsistency throws the same
-/// controlled invalid-format error the ExcelDataReader parse would produce; nothing is guessed.
+/// Minimal, strictly bounded reader for the unambiguous OLE compound-document subset accepted
+/// for this single-purpose extraction: regular FAT chains, the mini stream/mini-FAT for small
+/// streams, version-4 sector sizes and exact DIFAT chains. It is deliberately stricter than a
+/// general OLE reader. Whenever ExcelDataReader's tolerant linear first-match behavior could
+/// diverge from this guard (duplicate or non-stream workbook objects, unexpected root layout),
+/// the container is corruption and fails closed; no directory-tree or orphan semantics are guessed.
 /// </summary>
 internal static class OleCompoundDocumentReader
 {
@@ -74,6 +75,11 @@ internal static class OleCompoundDocumentReader
     private const int HeaderSize = 512;
     private const int DirectoryEntrySize = 128;
     private const long MaxStreamBytes = 64L * 1024 * 1024;
+
+    // Hard allocation cap for the decoded FAT: one million entries occupy four MiB and suffice
+    // for compound documents far beyond the gateway's 32-MiB input ceiling. More importantly,
+    // the count is validated against the sectors physically present before any allocation below.
+    private const int MaxFatEntries = 1_048_576;
 
     public static byte[] ReadStream(byte[] document, params string[] acceptedNames)
     {
@@ -91,6 +97,17 @@ internal static class OleCompoundDocumentReader
 
         var sectorSize = 1 << sectorShift;
         var miniSectorSize = 1 << miniSectorShift;
+        if ((document.Length - HeaderSize) % sectorSize != 0)
+        {
+            throw Invalid("The OLE document length does not end on its declared sector boundary.");
+        }
+
+        var physicalSectorCount = (document.Length - HeaderSize) / sectorSize;
+        if (physicalSectorCount == 0)
+        {
+            throw Invalid("The OLE document contains no sector payload.");
+        }
+
         var fatSectorCount = ReadUInt32(document, 44);
         var firstDirectorySector = ReadUInt32(document, 48);
         var miniStreamCutoff = ReadUInt32(document, 56);
@@ -99,31 +116,28 @@ internal static class OleCompoundDocumentReader
         var firstDifatSector = ReadUInt32(document, 68);
         var difatSectorCount = ReadUInt32(document, 72);
 
-        var fat = BuildFat(document, sectorSize, fatSectorCount, firstDifatSector, difatSectorCount);
+        var fat = BuildFat(document, sectorSize, physicalSectorCount, fatSectorCount, firstDifatSector, difatSectorCount);
         var directoryBytes = ReadChain(document, fat, sectorSize, firstDirectorySector, null);
 
-        // The root entry holds the mini stream container for small streams. Directory order is
-        // not guaranteed, so the root is resolved in a first pass before any stream is read —
-        // reading a mini-stream sector number through the regular FAT would silently yield
-        // wrong bytes.
-        byte[]? miniStream = null;
-        for (var offset = 0; offset + DirectoryEntrySize <= directoryBytes.Length; offset += DirectoryEntrySize)
+        // ExcelDataReader uses the first directory slot as RootEntry regardless of its object
+        // type. A valid compound document also requires the single root there, so do not search
+        // for a later type-5 entry: that would create another small-stream selection ambiguity.
+        if (directoryBytes.Length < DirectoryEntrySize || directoryBytes[66] != 5)
         {
-            if (directoryBytes[offset + 66] == 5)
-            {
-                var rootStartSector = ReadUInt32(directoryBytes, offset + 116);
-                var rootStreamSize = ReadUInt32(directoryBytes, offset + 120);
-                if (rootStartSector != EndOfChain && rootStreamSize > 0)
-                {
-                    miniStream = ReadChain(document, fat, sectorSize, rootStartSector, rootStreamSize);
-                }
+            throw Invalid("The OLE directory does not start with its single root entry.");
+        }
 
-                break;
-            }
+        byte[]? miniStream = null;
+        var rootStartSector = ReadUInt32(directoryBytes, 116);
+        var rootStreamSize = ReadUInt32(directoryBytes, 120);
+        if (rootStartSector != EndOfChain && rootStreamSize > 0)
+        {
+            miniStream = ReadChain(document, fat, sectorSize, rootStartSector, rootStreamSize);
         }
 
         uint[]? miniFat = null;
         byte[]? result = null;
+        var acceptedStreamCount = 0;
         for (var offset = 0; offset + DirectoryEntrySize <= directoryBytes.Length; offset += DirectoryEntrySize)
         {
             var nameLength = ReadUInt16(directoryBytes, offset + 64);
@@ -131,15 +145,39 @@ internal static class OleCompoundDocumentReader
             var startSector = ReadUInt32(directoryBytes, offset + 116);
             var streamSize = ReadUInt32(directoryBytes, offset + 120);
 
-            if (entryType != 2 || nameLength < 2)
+            if (offset > 0 && entryType == 5)
+            {
+                throw Invalid("The OLE directory contains more than one root entry.");
+            }
+
+            if (nameLength < 2)
             {
                 continue;
             }
 
-            var name = Encoding.Unicode.GetString(directoryBytes, offset, Math.Min(nameLength - 2, 64)).TrimEnd('\0');
+            if (nameLength is > 64 || (nameLength & 1) != 0)
+            {
+                throw Invalid("The OLE directory contains a malformed stream name.");
+            }
+
+            var name = Encoding.Unicode.GetString(directoryBytes, offset, nameLength - 2).TrimEnd('\0');
             if (!acceptedNames.Any(accepted => string.Equals(name, accepted, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
+            }
+
+            // ExcelDataReader 3.9 resolves the first linearly enumerated matching entry without
+            // checking the object type. Every accepted-name collision or non-stream object is
+            // therefore a reader/guard selection ambiguity, not a benign container variant.
+            acceptedStreamCount++;
+            if (acceptedStreamCount > 1)
+            {
+                throw Invalid("The OLE directory contains duplicate workbook stream entries.");
+            }
+
+            if (entryType != 2)
+            {
+                throw Invalid("The OLE workbook entry is not a stream object.");
             }
 
             if (streamSize > MaxStreamBytes)
@@ -175,54 +213,127 @@ internal static class OleCompoundDocumentReader
         return result;
     }
 
-    private static uint[] BuildFat(byte[] document, int sectorSize, uint fatSectorCount, uint firstDifatSector, uint difatSectorCount)
+    private static uint[] BuildFat(
+        byte[] document,
+        int sectorSize,
+        int physicalSectorCount,
+        uint fatSectorCount,
+        uint firstDifatSector,
+        uint difatSectorCount)
     {
         var entriesPerSector = sectorSize / 4;
-        var difatEntries = new List<uint>();
+        if (fatSectorCount == 0 || fatSectorCount > physicalSectorCount)
+        {
+            throw Invalid("The OLE file allocation table declares more sectors than the file physically contains.");
+        }
+
+        if (fatSectorCount > (uint)(MaxFatEntries / entriesPerSector))
+        {
+            throw Invalid("The OLE file allocation table exceeds the bounded allocation size.");
+        }
+
+        // DIFAT sectors are unique physical sectors. Duplicating a sector number does not create
+        // more file data; it only multiplies parser allocations. Counts are therefore exact and
+        // duplicates fail closed instead of being treated as an expandable hint.
+        var requiredDifatSectorCount = fatSectorCount <= 109
+            ? 0
+            : (int)((fatSectorCount - 109 + entriesPerSector - 2) / (entriesPerSector - 1));
+        if (difatSectorCount != requiredDifatSectorCount
+            || (requiredDifatSectorCount == 0 && firstDifatSector != EndOfChain))
+        {
+            throw Invalid("The OLE DIFAT chain length does not match the declared FAT size.");
+        }
+
+        var fatSectors = new List<uint>((int)fatSectorCount);
+        var seenFatSectors = new HashSet<uint>();
+        var seenDifatSectors = new HashSet<uint>();
+
+        void AddFatSector(uint sector)
+        {
+            if (sector >= physicalSectorCount || !seenFatSectors.Add(sector))
+            {
+                throw Invalid("The OLE DIFAT references a missing or duplicate FAT sector.");
+            }
+
+            fatSectors.Add(sector);
+        }
+
         for (var index = 0; index < 109; index++)
         {
             var sector = ReadUInt32(document, 76 + (index * 4));
-            if (sector != FreeSector)
+            if (fatSectors.Count < fatSectorCount)
             {
-                difatEntries.Add(sector);
+                if (sector == FreeSector)
+                {
+                    throw Invalid("The OLE header DIFAT ends before the declared FAT size.");
+                }
+
+                AddFatSector(sector);
+            }
+            else if (sector != FreeSector)
+            {
+                throw Invalid("The OLE header DIFAT carries entries beyond the declared FAT size.");
             }
         }
 
-        // Very large documents chain additional DIFAT sectors; each carries entries plus the
-        // link to the next DIFAT sector in its final slot.
         var nextDifat = firstDifatSector;
-        var guard = 0;
-        while (nextDifat != EndOfChain && nextDifat != FreeSector && difatSectorCount > 0 && guard++ < 1024)
+        for (var difatIndex = 0; difatIndex < requiredDifatSectorCount; difatIndex++)
         {
+            if (nextDifat is EndOfChain or FreeSector || nextDifat >= physicalSectorCount || !seenDifatSectors.Add(nextDifat))
+            {
+                throw Invalid("The OLE DIFAT chain is broken, cyclic or outside the file.");
+            }
+
             var sectorBytes = ReadSector(document, sectorSize, nextDifat);
             for (var index = 0; index < entriesPerSector - 1; index++)
             {
                 var sector = ReadUInt32(sectorBytes, index * 4);
-                if (sector != FreeSector)
+                if (fatSectors.Count < fatSectorCount)
                 {
-                    difatEntries.Add(sector);
+                    if (sector == FreeSector)
+                    {
+                        throw Invalid("The OLE chained DIFAT ends before the declared FAT size.");
+                    }
+
+                    AddFatSector(sector);
+                }
+                else if (sector != FreeSector)
+                {
+                    throw Invalid("The OLE chained DIFAT carries entries beyond the declared FAT size.");
                 }
             }
 
             nextDifat = ReadUInt32(sectorBytes, (entriesPerSector - 1) * 4);
         }
 
-        var fatEntries = new List<uint>();
-        foreach (var fatSector in difatEntries.Take((int)Math.Min(fatSectorCount, difatEntries.Count)))
+        if (requiredDifatSectorCount > 0 && nextDifat != EndOfChain)
+        {
+            throw Invalid("The OLE DIFAT chain continues beyond its declared length.");
+        }
+
+        if (fatSectors.Count != fatSectorCount || seenFatSectors.Overlaps(seenDifatSectors))
+        {
+            throw Invalid("The OLE allocation tables are incomplete or overlap.");
+        }
+
+        var fatEntryCount = checked((int)fatSectorCount * entriesPerSector);
+        if (fatEntryCount > MaxFatEntries)
+        {
+            throw Invalid("The OLE file allocation table exceeds the bounded entry count.");
+        }
+
+        var fatEntries = new uint[fatEntryCount];
+        var writeIndex = 0;
+        foreach (var fatSector in fatSectors)
         {
             var sectorBytes = ReadSector(document, sectorSize, fatSector);
             for (var index = 0; index < entriesPerSector; index++)
             {
-                fatEntries.Add(ReadUInt32(sectorBytes, index * 4));
+                fatEntries[writeIndex++] = ReadUInt32(sectorBytes, index * 4);
             }
         }
 
-        if (fatEntries.Count == 0)
-        {
-            throw Invalid("The OLE document carries no file allocation table.");
-        }
-
-        return fatEntries.ToArray();
+        return fatEntries;
     }
 
     private static uint[] BuildMiniFat(byte[] document, uint[] fat, int sectorSize, uint firstMiniFatSector, uint miniFatSectorCount)
@@ -232,7 +343,17 @@ internal static class OleCompoundDocumentReader
             throw Invalid("The OLE document keeps small streams but carries no mini allocation table.");
         }
 
+        if (miniFatSectorCount > int.MaxValue / 4)
+        {
+            throw Invalid("The OLE mini allocation table is implausibly large.");
+        }
+
         var chainBytes = ReadChain(document, fat, sectorSize, firstMiniFatSector, null);
+        if (chainBytes.Length != miniFatSectorCount * sectorSize)
+        {
+            throw Invalid("The OLE mini allocation table length does not match its declaration.");
+        }
+
         var entries = new uint[chainBytes.Length / 4];
         for (var index = 0; index < entries.Length; index++)
         {
@@ -251,17 +372,17 @@ internal static class OleCompoundDocumentReader
 
         using var output = new MemoryStream();
         var sector = startSector;
-        var visited = 0;
+        var visitedSectors = new HashSet<uint>();
         while (sector != EndOfChain)
         {
-            if (sector == FreeSector || sector >= fat.Length || ++visited > fat.Length)
+            if (sector == FreeSector || sector >= fat.Length || !visitedSectors.Add(sector))
             {
                 throw Invalid("The OLE sector chain is broken or cyclic.");
             }
 
             var sectorBytes = ReadSector(document, sectorSize, sector);
             output.Write(sectorBytes, 0, sectorBytes.Length);
-            if (exactSize is not null && output.Length >= exactSize.Value + sectorSize)
+            if (exactSize is not null && output.Length >= exactSize.Value)
             {
                 break;
             }
@@ -282,10 +403,10 @@ internal static class OleCompoundDocumentReader
     {
         using var output = new MemoryStream();
         var sector = startSector;
-        var visited = 0;
+        var visitedSectors = new HashSet<uint>();
         while (sector != EndOfChain && output.Length < exactSize)
         {
-            if (sector == FreeSector || sector >= miniFat.Length || ++visited > miniFat.Length)
+            if (sector == FreeSector || sector >= miniFat.Length || !visitedSectors.Add(sector))
             {
                 throw Invalid("The OLE mini sector chain is broken or cyclic.");
             }

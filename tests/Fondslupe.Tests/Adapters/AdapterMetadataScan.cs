@@ -9,13 +9,55 @@ namespace Fondslupe.Tests.Adapters;
 /// resolved by the compiler: global or local aliases, using-static imports, fully qualified
 /// names, whitespace obfuscation and cross-file declarations all compile to the exact same
 /// metadata references, so none of them can hide a forbidden API. The scan walks every type
-/// (including compiler-generated nested types for lambdas, closures and state machines), every
-/// field, every method signature and every IL instruction, and it inspects P/Invoke directly at
-/// the method attribute level — native interop has no place in adapter code and is visible in
-/// metadata regardless of how the import was declared.
+/// (including compiler-generated nested types for lambdas, closures and state machines), generic
+/// arguments and constraints, base types, interfaces, attributes including typeof() arguments,
+/// properties, events, fields, method signatures, local variables and every IL instruction.
+/// Native interop is inspected both as P/Invoke method metadata and as the managed
+/// <c>NativeLibrary</c> loading surface.
 /// </summary>
 internal static class AdapterMetadataScan
 {
+    private const string ProductionGatewayType = "Fondslupe.Web.Adapters.HttpIssuerEgressGateway";
+
+    // Least-privilege positive lists of the final-round assembly inventory. Being sanctioned is
+    // surface-specific: the gateway may touch System.Net.Http, the composition root may wire the
+    // concrete gateway, and only the inventoried update-boundary types may reference the updater
+    // library whose implementation performs release downloads outside this assembly. None of
+    // these permissions transfers to newly added helper types.
+    private static readonly string[] NetworkEgressSanctionedTypes =
+    {
+        ProductionGatewayType,
+    };
+
+    // Positive inventory of passive network value references outside the gateway. Anything else
+    // in System.Net* is treated as potential egress capability instead of relying on an always
+    // incomplete denylist of currently known client types (for example Ping or future APIs).
+    private static readonly string[] PassiveNetworkValueTypes =
+    {
+        "System.Net.IPAddress",
+        "System.Net.Sockets.AddressFamily",
+    };
+
+    private static readonly string[] ConcreteGatewayReferenceSanctionedTypes =
+    {
+        "Program",
+        ProductionGatewayType,
+    };
+
+    private static readonly string[] UpdaterBoundarySanctionedTypes =
+    {
+        "Program",
+        "Fondslupe.Web.Updating.RollbackAwareUpdateScriptGenerator",
+        "Fondslupe.Web.Updating.UpdateInstallationReconciler",
+        "Fondslupe.Web.Updating.UpdateOrchestrationService",
+    };
+
+    private enum ScanMode
+    {
+        AdapterStrict,
+        AssemblyWide,
+    }
+
     /// <summary>
     /// Scans one compiled assembly for adapter-scope egress violations. Every type inside
     /// <paramref name="adapterNamespacePrefix"/> except the explicitly sanctioned types must not
@@ -43,7 +85,7 @@ internal static class AdapterMetadataScan
                 continue;
             }
 
-            foreach (var violation in ScanType(type, sanctionedTypeFullNames))
+            foreach (var violation in ScanType(type, sanctionedTypeFullNames, ScanMode.AdapterStrict))
             {
                 violations.Add($"{type.FullName}: {violation}");
             }
@@ -53,13 +95,19 @@ internal static class AdapterMetadataScan
     }
 
     /// <summary>
-    /// Assembly-wide backstops, independent of any namespace discipline: native interop is
-    /// forbidden in the whole production assembly (every legitimate runtime service is reachable
-    /// through managed APIs; P/Invoke in application code is a scan-bypass vehicle), and exactly
-    /// one implementation of the egress gateway interface may exist — a second implementation
-    /// beside the sanctioned single gateway is precisely the bypass AK 6.7 forbids.
+    /// Assembly-wide backstops, independent of any namespace discipline. Every System.Net*
+    /// reference is forbidden outside the single sanctioned gateway except the explicitly
+    /// inventoried passive IPAddress/AddressFamily value surface used for loopback/CIDR
+    /// validation. This positive-list direction avoids silently missing a client type omitted
+    /// from a denylist. Native library loading, process starts and dynamic loading are forbidden
+    /// in the whole production assembly; the external updater library is confined to the
+    /// explicitly inventoried update boundary; and exactly one implementation of the egress
+    /// gateway interface may exist.
     /// </summary>
-    public static IReadOnlyList<string> FindAssemblyWideViolations(string assemblyPath, string gatewayInterfaceFullName)
+    public static IReadOnlyList<string> FindAssemblyWideViolations(
+        string assemblyPath,
+        string gatewayInterfaceFullName,
+        string? scannedTypePrefix = null)
     {
         using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
         var violations = new List<string>();
@@ -72,6 +120,11 @@ internal static class AdapterMetadataScan
                 gatewayImplementations.Add(type.FullName);
             }
 
+            if (scannedTypePrefix is not null && !type.FullName.StartsWith(scannedTypePrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             foreach (var method in type.Methods)
             {
                 if (method.IsPInvokeImpl)
@@ -79,9 +132,14 @@ internal static class AdapterMetadataScan
                     violations.Add($"{type.FullName}.{method.Name}: P/Invoke declaration in the production assembly");
                 }
             }
+
+            foreach (var violation in ScanType(type, Array.Empty<string>(), ScanMode.AssemblyWide))
+            {
+                violations.Add($"{type.FullName}: {violation}");
+            }
         }
 
-        if (gatewayImplementations.Count != 1)
+        if (scannedTypePrefix is null && gatewayImplementations.Count != 1)
         {
             violations.Add(
                 $"Expected exactly one implementation of {gatewayInterfaceFullName}, found {gatewayImplementations.Count}: {string.Join(", ", gatewayImplementations)}");
@@ -96,10 +154,10 @@ internal static class AdapterMetadataScan
         using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
         var type = EnumerateAllTypes(assembly.MainModule.Types).FirstOrDefault(candidate => candidate.FullName == typeFullName);
         Assert.NotNull(type);
-        return ScanType(type, sanctionedTypeFullNames).ToArray();
+        return ScanType(type, sanctionedTypeFullNames, ScanMode.AdapterStrict).ToArray();
     }
 
-    private static bool IsSanctioned(TypeDefinition type, string[] sanctionedTypeFullNames)
+    private static bool IsSanctioned(TypeDefinition type, IReadOnlyCollection<string> sanctionedTypeFullNames)
     {
         for (var current = type; current is not null; current = current.DeclaringType)
         {
@@ -112,7 +170,7 @@ internal static class AdapterMetadataScan
         return false;
     }
 
-    private static IEnumerable<string> ScanType(TypeDefinition type, string[] sanctionedTypeFullNames)
+    private static IEnumerable<string> ScanType(TypeDefinition type, string[] sanctionedTypeFullNames, ScanMode mode)
     {
         var violations = new SortedSet<string>(StringComparer.Ordinal);
 
@@ -123,16 +181,131 @@ internal static class AdapterMetadataScan
                 return;
             }
 
-            var description = DescribeForbiddenReference(reference, sanctionedTypeFullNames);
-            if (description is not null)
+            foreach (var part in ExpandTypeReference(reference))
             {
-                violations.Add($"{surface}: {description}");
+                var description = mode == ScanMode.AdapterStrict
+                    ? DescribeForbiddenAdapterReference(part, sanctionedTypeFullNames)
+                    : DescribeForbiddenAssemblyWideReference(part, type);
+                if (description is not null)
+                {
+                    violations.Add($"{surface}: {description}");
+                }
             }
+        }
+
+        void CheckMethodReference(MethodReference methodReference, string surface)
+        {
+            Check(methodReference.DeclaringType, surface);
+            Check(methodReference.ReturnType, surface);
+            foreach (var parameter in methodReference.Parameters)
+            {
+                Check(parameter.ParameterType, surface);
+            }
+
+            if (methodReference is GenericInstanceMethod genericInstance)
+            {
+                foreach (var argument in genericInstance.GenericArguments)
+                {
+                    Check(argument, surface);
+                }
+            }
+
+            foreach (var genericParameter in methodReference.GenericParameters)
+            {
+                Check(genericParameter, surface);
+            }
+
+            var forbiddenMethod = DescribeForbiddenMethod(methodReference);
+            if (forbiddenMethod is not null)
+            {
+                violations.Add($"{surface}: {forbiddenMethod}");
+            }
+        }
+
+        void CheckFieldReference(FieldReference fieldReference, string surface)
+        {
+            Check(fieldReference.DeclaringType, surface);
+            Check(fieldReference.FieldType, surface);
+        }
+
+        void CheckCustomAttributeArgument(CustomAttributeArgument argument, string surface)
+        {
+            Check(argument.Type, surface);
+            switch (argument.Value)
+            {
+                case TypeReference typeReference:
+                    Check(typeReference, surface);
+                    break;
+                case CustomAttributeArgument nestedArgument:
+                    CheckCustomAttributeArgument(nestedArgument, surface);
+                    break;
+                case CustomAttributeArgument[] arrayArguments:
+                    foreach (var arrayArgument in arrayArguments)
+                    {
+                        CheckCustomAttributeArgument(arrayArgument, surface);
+                    }
+
+                    break;
+            }
+        }
+
+        void CheckCustomAttributes(ICustomAttributeProvider provider, string surface)
+        {
+            if (!provider.HasCustomAttributes)
+            {
+                return;
+            }
+
+            foreach (var attribute in provider.CustomAttributes)
+            {
+                Check(attribute.AttributeType, surface);
+                CheckMethodReference(attribute.Constructor, surface);
+                foreach (var argument in attribute.ConstructorArguments)
+                {
+                    CheckCustomAttributeArgument(argument, surface);
+                }
+
+                foreach (var namedArgument in attribute.Properties)
+                {
+                    CheckCustomAttributeArgument(namedArgument.Argument, surface);
+                }
+
+                foreach (var namedArgument in attribute.Fields)
+                {
+                    CheckCustomAttributeArgument(namedArgument.Argument, surface);
+                }
+            }
+        }
+
+        Check(type.BaseType, "base type");
+        CheckCustomAttributes(type, "type attribute");
+        foreach (var implemented in type.Interfaces)
+        {
+            Check(implemented.InterfaceType, "implemented interface");
+        }
+
+        foreach (var genericParameter in type.GenericParameters)
+        {
+            Check(genericParameter, "generic type parameter/constraint");
+            CheckCustomAttributes(genericParameter, "generic type parameter attribute");
+        }
+
+        foreach (var property in type.Properties)
+        {
+            Check(property.PropertyType, $"property '{property.Name}' type");
+            CheckCustomAttributes(property, $"property '{property.Name}' attribute");
+        }
+
+        foreach (var eventDefinition in type.Events)
+        {
+            Check(eventDefinition.EventType, $"event '{eventDefinition.Name}' type");
+            CheckCustomAttributes(eventDefinition, $"event '{eventDefinition.Name}' attribute");
         }
 
         foreach (var field in type.Fields)
         {
             Check(field.FieldType, $"field '{field.Name}'");
+            CheckCustomAttributes(field, $"field '{field.Name}' attribute");
         }
 
         foreach (var method in type.Methods)
@@ -142,10 +315,19 @@ internal static class AdapterMetadataScan
                 violations.Add($"method '{method.Name}': P/Invoke declaration (native interop bypass)");
             }
 
+            CheckCustomAttributes(method, $"method '{method.Name}' attribute");
             Check(method.ReturnType, $"method '{method.Name}' return type");
+            CheckCustomAttributes(method.MethodReturnType, $"method '{method.Name}' return attribute");
+            foreach (var genericParameter in method.GenericParameters)
+            {
+                Check(genericParameter, $"method '{method.Name}' generic parameter/constraint");
+                CheckCustomAttributes(genericParameter, $"method '{method.Name}' generic parameter attribute");
+            }
+
             foreach (var parameter in method.Parameters)
             {
                 Check(parameter.ParameterType, $"method '{method.Name}' parameter");
+                CheckCustomAttributes(parameter, $"method '{method.Name}' parameter attribute");
             }
 
             if (!method.HasBody)
@@ -153,23 +335,25 @@ internal static class AdapterMetadataScan
                 continue;
             }
 
+            foreach (var variable in method.Body.Variables)
+            {
+                Check(variable.VariableType, $"method '{method.Name}' local variable");
+            }
+
+            foreach (var exceptionHandler in method.Body.ExceptionHandlers)
+            {
+                Check(exceptionHandler.CatchType, $"method '{method.Name}' exception handler");
+            }
+
             foreach (var instruction in method.Body.Instructions)
             {
                 switch (instruction.Operand)
                 {
                     case MethodReference methodReference:
-                        Check(methodReference.DeclaringType, $"method '{method.Name}' IL {instruction.Offset:x4}");
-                        Check(methodReference.ReturnType, $"method '{method.Name}' IL {instruction.Offset:x4}");
-                        var forbiddenMethod = DescribeForbiddenMethod(methodReference);
-                        if (forbiddenMethod is not null)
-                        {
-                            violations.Add($"method '{method.Name}' IL {instruction.Offset:x4}: {forbiddenMethod}");
-                        }
-
+                        CheckMethodReference(methodReference, $"method '{method.Name}' IL {instruction.Offset:x4}");
                         break;
                     case FieldReference fieldReference:
-                        Check(fieldReference.DeclaringType, $"method '{method.Name}' IL {instruction.Offset:x4}");
-                        Check(fieldReference.FieldType, $"method '{method.Name}' IL {instruction.Offset:x4}");
+                        CheckFieldReference(fieldReference, $"method '{method.Name}' IL {instruction.Offset:x4}");
                         break;
                     case TypeReference typeReference:
                         Check(typeReference, $"method '{method.Name}' IL {instruction.Offset:x4}");
@@ -181,10 +365,70 @@ internal static class AdapterMetadataScan
         return violations.ToArray();
     }
 
-    private static string? DescribeForbiddenReference(TypeReference reference, string[] sanctionedTypeFullNames)
+    private static IEnumerable<TypeReference> ExpandTypeReference(TypeReference reference)
     {
-        var typeName = reference.GetElementType().FullName;
-        var typeNamespace = reference.GetElementType().Namespace ?? string.Empty;
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        return ExpandTypeReference(reference, visited);
+    }
+
+    private static IEnumerable<TypeReference> ExpandTypeReference(TypeReference reference, HashSet<string> visited)
+    {
+        // Generic constraints can be recursively self-referential (T : IComparable<T>). The key
+        // intentionally collapses repetitions; duplicate findings are already deduplicated by the
+        // sorted violation set, while the first occurrence still proves the reference.
+        var key = reference.GetType().Name + "|" + reference.FullName;
+        if (!visited.Add(key))
+        {
+            yield break;
+        }
+
+        yield return reference;
+
+        if (reference is GenericInstanceType genericInstance)
+        {
+            foreach (var nested in ExpandTypeReference(genericInstance.ElementType, visited))
+            {
+                yield return nested;
+            }
+
+            foreach (var argument in genericInstance.GenericArguments)
+            {
+                foreach (var nested in ExpandTypeReference(argument, visited))
+                {
+                    yield return nested;
+                }
+            }
+
+            yield break;
+        }
+
+        if (reference is TypeSpecification specification)
+        {
+            foreach (var nested in ExpandTypeReference(specification.ElementType, visited))
+            {
+                yield return nested;
+            }
+
+            yield break;
+        }
+
+        if (reference is GenericParameter genericParameter)
+        {
+            foreach (var constraint in genericParameter.Constraints)
+            {
+                foreach (var nested in ExpandTypeReference(constraint.ConstraintType, visited))
+                {
+                    yield return nested;
+                }
+            }
+        }
+    }
+
+    private static string? DescribeForbiddenAdapterReference(TypeReference reference, string[] sanctionedTypeFullNames)
+    {
+        var element = reference.GetElementType();
+        var typeName = element.FullName;
+        var typeNamespace = element.Namespace ?? string.Empty;
 
         if (typeNamespace == "System.Net" || typeNamespace.StartsWith("System.Net.", StringComparison.Ordinal))
         {
@@ -202,6 +446,7 @@ internal static class AdapterMetadataScan
         // surface is the Assembly type, Reflection.Emit and the assembly-load context.
         if (typeName == "System.Reflection.Assembly"
             || typeName == "System.Reflection.Module"
+            || typeName == "System.Reflection.DispatchProxy"
             || typeNamespace == "System.Reflection.Emit"
             || typeNamespace.StartsWith("System.Reflection.Emit.", StringComparison.Ordinal)
             || typeNamespace == "System.Runtime.Loader")
@@ -209,7 +454,14 @@ internal static class AdapterMetadataScan
             return $"reflection/dynamic-loading reference '{typeName}'";
         }
 
-        if (typeNamespace == "Microsoft.CSharp.RuntimeBinder" || typeName == "System.Runtime.CompilerServices.CallSite")
+        if (typeName == "System.Runtime.InteropServices.NativeLibrary")
+        {
+            return "native-library loading reference 'System.Runtime.InteropServices.NativeLibrary' — managed dynamic loading bypasses the P/Invoke attribute scan";
+        }
+
+        if (typeNamespace == "Microsoft.CSharp.RuntimeBinder"
+            || typeName == "System.Runtime.CompilerServices.CallSite"
+            || typeName.StartsWith("System.Runtime.CompilerServices.CallSite`", StringComparison.Ordinal))
         {
             return $"dynamic-runtime reference '{typeName}' — dynamic dispatch hides member references from analysis";
         }
@@ -222,6 +474,67 @@ internal static class AdapterMetadataScan
         }
 
         return null;
+    }
+
+    private static string? DescribeForbiddenAssemblyWideReference(TypeReference reference, TypeDefinition scannedType)
+    {
+        var element = reference.GetElementType();
+        var typeName = element.FullName;
+        var typeNamespace = element.Namespace ?? string.Empty;
+
+        if (IsNetworkReferenceOutsidePassiveInventory(element) && !IsSanctioned(scannedType, NetworkEgressSanctionedTypes))
+        {
+            return $"network reference '{typeName}' outside the single sanctioned gateway and the passive positive inventory";
+        }
+
+        if ((typeNamespace == "msTools.Updater" || typeNamespace.StartsWith("msTools.Updater.", StringComparison.Ordinal))
+            && !IsSanctioned(scannedType, UpdaterBoundarySanctionedTypes))
+        {
+            return $"updater-library reference '{typeName}' outside the inventoried update orchestration boundary";
+        }
+
+        if (typeName == ProductionGatewayType && !IsSanctioned(scannedType, ConcreteGatewayReferenceSanctionedTypes))
+        {
+            return "reference to the concrete gateway implementation outside the composition root";
+        }
+
+        if (typeName == "System.Runtime.InteropServices.NativeLibrary")
+        {
+            return "native-library loading reference 'System.Runtime.InteropServices.NativeLibrary' in the production assembly";
+        }
+
+        if (typeName == "System.Diagnostics.ProcessStartInfo")
+        {
+            return "process-start description reference 'System.Diagnostics.ProcessStartInfo' in the production assembly";
+        }
+
+        if (typeName == "System.Reflection.DispatchProxy"
+            || typeNamespace == "System.Reflection.Emit"
+            || typeNamespace.StartsWith("System.Reflection.Emit.", StringComparison.Ordinal)
+            || typeNamespace == "System.Runtime.Loader")
+        {
+            return $"dynamic-loading reference '{typeName}' in the production assembly";
+        }
+
+        if (typeNamespace == "Microsoft.CSharp.RuntimeBinder"
+            || typeName == "System.Runtime.CompilerServices.CallSite"
+            || typeName.StartsWith("System.Runtime.CompilerServices.CallSite`", StringComparison.Ordinal))
+        {
+            return $"dynamic-runtime reference '{typeName}' in the production assembly";
+        }
+
+        return null;
+    }
+
+    private static bool IsNetworkReferenceOutsidePassiveInventory(TypeReference element)
+    {
+        var typeNamespace = element.Namespace ?? string.Empty;
+        if (typeNamespace != "System.Net" && !typeNamespace.StartsWith("System.Net.", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return !PassiveNetworkValueTypes.Contains(element.FullName, StringComparer.Ordinal);
     }
 
     private static string? DescribeForbiddenMethod(MethodReference method)
@@ -238,15 +551,26 @@ internal static class AdapterMetadataScan
         }
 
         if (declaring.StartsWith("System.Reflection.Assembly", StringComparison.Ordinal)
-            && method.Name.StartsWith("Load", StringComparison.Ordinal))
+            && (method.Name.StartsWith("Load", StringComparison.Ordinal)
+                || method.Name.StartsWith("CreateInstance", StringComparison.Ordinal)))
         {
-            return "Assembly.Load — dynamic assembly loading";
+            return $"Assembly.{method.Name} — dynamic assembly loading or activation";
         }
 
         if (declaring is "System.Reflection.MethodBase" or "System.Reflection.MethodInfo"
             && method.Name == "Invoke")
         {
             return "MethodInfo.Invoke — reflection-based invocation hiding the call target";
+        }
+
+        if (declaring == "System.Runtime.InteropServices.NativeLibrary")
+        {
+            return $"NativeLibrary.{method.Name} — managed native-library loading without a P/Invoke declaration";
+        }
+
+        if (declaring == "System.Diagnostics.Process" && method.Name == "Start")
+        {
+            return "Process.Start — process-boundary egress or command execution";
         }
 
         return null;

@@ -73,12 +73,14 @@ public sealed class NetworkUsageGuardTests
             // The guard itself must name the patterns - it is the single allowed test location.
             // HttpIssuerEgressGateway.cs is the single production network location: the one egress
             // gateway through which every issuer adapter retrieval must pass (AK 6.7).
-            // AdapterArchitectureTests.cs embeds the forbidden fragments as scan-input fixtures
-            // (smuggle samples proving the adapter scan non-vacuously) — same scanning-mechanism
-            // exemption as this guard file itself, never network execution.
+            // AdapterArchitectureTests.cs, AdapterEgressScan.cs and AdapterMetadataScan.cs embed
+            // the forbidden fragments as scan-input fixtures or metadata classifiers (smuggle
+            // samples proving the adapter scans non-vacuously) — same scanning-mechanism exemption
+            // as this guard file itself, never network execution.
             if (file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal)
                 || file.EndsWith("AdapterArchitectureTests.cs", StringComparison.Ordinal)
                 || file.EndsWith("AdapterEgressScan.cs", StringComparison.Ordinal)
+                || file.EndsWith("AdapterMetadataScan.cs", StringComparison.Ordinal)
                 || file.EndsWith("HttpIssuerEgressGateway.cs", StringComparison.Ordinal))
             {
                 continue;
