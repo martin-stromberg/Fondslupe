@@ -440,6 +440,11 @@ internal static class AdapterMetadataScan
             return $"process-boundary reference '{typeName}' — process egress has no place in issuer adapters";
         }
 
+        if (DescribeReflectionIndirectionReference(element) is { } reflectionIndirection)
+        {
+            return reflectionIndirection;
+        }
+
         // Dynamic LOADING surface only — not ordinary type introspection: typeof() and
         // instance.GetType() are ordinary C# (also used in error messages) and load nothing,
         // while the compile-time type they inspect would itself be caught above. The loading
@@ -503,6 +508,11 @@ internal static class AdapterMetadataScan
             return "native-library loading reference 'System.Runtime.InteropServices.NativeLibrary' in the production assembly";
         }
 
+        if (DescribeReflectionIndirectionReference(element) is { } reflectionIndirection)
+        {
+            return reflectionIndirection + " in the production assembly";
+        }
+
         if (typeName == "System.Diagnostics.ProcessStartInfo")
         {
             return "process-start description reference 'System.Diagnostics.ProcessStartInfo' in the production assembly";
@@ -521,6 +531,58 @@ internal static class AdapterMetadataScan
             || typeName.StartsWith("System.Runtime.CompilerServices.CallSite`", StringComparison.Ordinal))
         {
             return $"dynamic-runtime reference '{typeName}' in the production assembly";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reflection and runtime-code-generation surface that can erase the compile-time target of
+    /// an egress call. Ordinary typeof()/instance.GetType() remain legal, but member lookup,
+    /// cached member objects, expression-tree compilation, unsafe memory reinterpretation and
+    /// dynamic call-site machinery are not part of the production inventory. Banning the member
+    /// metadata types themselves matters because a compiled probe can otherwise carry only
+    /// FieldInfo/MethodInfo/Expression references and never name System.Net at all.
+    /// </summary>
+    private static string? DescribeReflectionIndirectionReference(TypeReference element)
+    {
+        var typeName = element.FullName;
+        var typeNamespace = element.Namespace ?? string.Empty;
+
+        if (typeName is "System.Reflection.MethodBase"
+            or "System.Reflection.FieldInfo"
+            or "System.Reflection.MethodInfo"
+            or "System.Reflection.ConstructorInfo"
+            or "System.Reflection.PropertyInfo"
+            or "System.Reflection.EventInfo"
+            or "System.Reflection.TypeInfo"
+            or "System.Reflection.BindingFlags"
+            or "System.Reflection.RuntimeReflectionExtensions"
+            or "System.Reflection.TypeExtensions"
+            or "System.Reflection.IntrospectionExtensions")
+        {
+            return $"reflection member-access reference '{typeName}' — late-bound metadata access hides the real call target";
+        }
+
+        if (typeNamespace == "System.Linq.Expressions" || typeNamespace.StartsWith("System.Linq.Expressions.", StringComparison.Ordinal))
+        {
+            return $"expression-tree reference '{typeName}' — compiled expression trees hide the real call target";
+        }
+
+        if (typeName is "System.Runtime.CompilerServices.Unsafe"
+            or "System.Runtime.CompilerServices.UnsafeAccessorAttribute"
+            or "System.Runtime.InteropServices.Marshal"
+            or "System.Runtime.InteropServices.MemoryMarshal"
+            or "System.Runtime.InteropServices.CollectionsMarshal"
+            or "System.Runtime.InteropServices.NativeMemory"
+            or "System.Runtime.InteropServices.GCHandle")
+        {
+            return $"unsafe/memory reinterpretation reference '{typeName}' — raw object reinterpretation bypasses type-level evidence";
+        }
+
+        if (typeName == "System.Runtime.CompilerServices.CallSiteBinder")
+        {
+            return "dynamic call-site binder reference 'System.Runtime.CompilerServices.CallSiteBinder' — dynamic dispatch hides member references";
         }
 
         return null;
@@ -545,6 +607,61 @@ internal static class AdapterMetadataScan
             return "Type.GetType — runtime-composed type resolution";
         }
 
+        if (declaring == "System.Type"
+            && (method.Name.StartsWith("GetMethod", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetField", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetProperty", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetConstructor", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetEvent", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetMember", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetNestedType", StringComparison.Ordinal)
+                || method.Name == "GetDefaultMembers"
+                || method.Name == "InvokeMember"))
+        {
+            return $"Type.{method.Name} — reflection member lookup hiding the eventual call target";
+        }
+
+        if (declaring == "System.Reflection.FieldInfo" && method.Name is "GetValue" or "SetValue")
+        {
+            return $"FieldInfo.{method.Name} — reflection-based field access hiding the actual object capability";
+        }
+
+        if (declaring == "System.Reflection.PropertyInfo" && method.Name is "GetValue" or "SetValue")
+        {
+            return $"PropertyInfo.{method.Name} — reflection-based property access hiding the actual object capability";
+        }
+
+        if (declaring == "System.Reflection.ConstructorInfo" && method.Name == "Invoke")
+        {
+            return "ConstructorInfo.Invoke — reflection-based activation hiding the constructed type";
+        }
+
+        if (declaring == "System.Delegate" && method.Name is "CreateDelegate" or "DynamicInvoke")
+        {
+            return $"Delegate.{method.Name} — late-bound delegate construction or invocation hiding the call target";
+        }
+
+        if ((declaring == "System.Linq.Expressions.Expression" || declaring.StartsWith("System.Linq.Expressions.Expression`", StringComparison.Ordinal))
+            && method.Name is "Call" or "Compile")
+        {
+            return $"Expression.{method.Name} — expression-tree construction or compilation hiding the call target";
+        }
+
+        if (declaring == "System.Linq.Expressions.LambdaExpression" && method.Name == "Compile")
+        {
+            return "LambdaExpression.Compile — runtime code generation hiding the call target";
+        }
+
+        if (declaring == "System.Runtime.InteropServices.Marshal")
+        {
+            return $"Marshal.{method.Name} — unmanaged memory/interop indirection bypassing type-level evidence";
+        }
+
+        if (declaring == "System.Runtime.CompilerServices.Unsafe")
+        {
+            return $"Unsafe.{method.Name} — raw memory reinterpretation bypassing type-level evidence";
+        }
+
         if (declaring == "System.Activator" && method.Name.StartsWith("CreateInstance", StringComparison.Ordinal))
         {
             return "Activator.CreateInstance — dynamic activation";
@@ -552,9 +669,18 @@ internal static class AdapterMetadataScan
 
         if (declaring.StartsWith("System.Reflection.Assembly", StringComparison.Ordinal)
             && (method.Name.StartsWith("Load", StringComparison.Ordinal)
-                || method.Name.StartsWith("CreateInstance", StringComparison.Ordinal)))
+                || method.Name.StartsWith("CreateInstance", StringComparison.Ordinal)
+                || method.Name.StartsWith("GetType", StringComparison.Ordinal)
+                || method.Name == "GetTypes"
+                || method.Name == "GetExportedTypes"))
         {
-            return $"Assembly.{method.Name} — dynamic assembly loading or activation";
+            return $"Assembly.{method.Name} — dynamic assembly loading, type resolution or activation";
+        }
+
+        if (declaring == "System.Reflection.Module"
+            && (method.Name.StartsWith("GetType", StringComparison.Ordinal) || method.Name == "GetTypes"))
+        {
+            return $"Module.{method.Name} — reflection type resolution";
         }
 
         if (declaring is "System.Reflection.MethodBase" or "System.Reflection.MethodInfo"

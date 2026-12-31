@@ -134,6 +134,41 @@ public sealed class AdapterMetadataScanTests
             && violation.Contains("NativeLibrary", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Exact final-verification indirection probe: the compiled type reaches the gateway's
+    /// private client with Type.GetField/FieldInfo.GetValue and invokes GetAsync through a
+    /// compiled expression tree. It deliberately carries no direct System.Net metadata reference,
+    /// so detection must come from the newly forbidden reflection/expression surface itself.
+    /// </summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsReflectionExpressionIndirectionWithoutAnySystemNetReference()
+    {
+        var violations = AssemblyWideProbeViolations();
+        var probeViolations = violations.Where(violation => violation.Contains("AssemblyWideReflectionExpressionProbe", StringComparison.Ordinal)).ToArray();
+        Assert.Contains(probeViolations, violation => violation.Contains("Type.GetField", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("FieldInfo.GetValue", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("Type.GetMethod", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("Type.GetProperty", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("PropertyInfo.GetValue", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("MethodInfo.Invoke", StringComparison.Ordinal) || violation.Contains("MethodBase.Invoke", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("expression-tree", StringComparison.OrdinalIgnoreCase) || violation.Contains("Expression.Call", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("Compile", StringComparison.Ordinal));
+        Assert.DoesNotContain(probeViolations, violation => violation.Contains("System.Net", StringComparison.Ordinal));
+    }
+
+    /// <summary>Unsafe memory reinterpretation and Marshal indirection are detected even without any network type reference.</summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsUnsafeAndMarshalIndirectionWithoutAnySystemNetReference()
+    {
+        var violations = AssemblyWideProbeViolations();
+        var probeViolations = violations.Where(violation => violation.Contains("AssemblyWideUnsafeMarshalProbe", StringComparison.Ordinal)).ToArray();
+        Assert.Contains(probeViolations, violation => violation.Contains("Unsafe", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("Marshal.AllocHGlobal", StringComparison.Ordinal) || violation.Contains("System.Runtime.InteropServices.Marshal", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("MemoryMarshal", StringComparison.Ordinal));
+        Assert.Contains(probeViolations, violation => violation.Contains("GCHandle", StringComparison.Ordinal));
+        Assert.DoesNotContain(probeViolations, violation => violation.Contains("System.Net", StringComparison.Ordinal));
+    }
+
     /// <summary>Non-HTTP regression: Ping proves the scan does not depend on an enumerable denylist of client types.</summary>
     [Fact]
     public void AssemblyWideScan_DetectsNonHttpNetworkCapabilityOutsidePassiveInventory()

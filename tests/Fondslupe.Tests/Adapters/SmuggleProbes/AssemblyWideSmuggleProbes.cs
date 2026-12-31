@@ -29,6 +29,54 @@ internal static class AssemblyWideNativeLibraryProbe
     }
 }
 
+/// <summary>
+/// Exact final-verification probe shape: no direct System.Net metadata reference exists here.
+/// The private gateway client is reached through FieldInfo.GetValue and GetAsync is invoked through
+/// a compiled expression tree. The probe is intentionally never executed; its compiled metadata is
+/// the scan surface being proven.
+/// </summary>
+internal static class AssemblyWideReflectionExpressionProbe
+{
+    public static object BuildHiddenGetAsyncInvoker(object gateway)
+    {
+        var clientField = gateway.GetType().GetField(
+            "_client",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var client = clientField!.GetValue(gateway);
+        var getAsync = client!.GetType().GetMethod("GetAsync", new[] { typeof(System.Uri) });
+        var headersProperty = client.GetType().GetProperty("DefaultRequestHeaders");
+        _ = headersProperty!.GetValue(client);
+        _ = getAsync!.Invoke(client, new object?[] { null });
+        var instance = System.Linq.Expressions.Expression.Parameter(typeof(object), "client");
+        var uri = System.Linq.Expressions.Expression.Parameter(typeof(System.Uri), "uri");
+        var call = System.Linq.Expressions.Expression.Call(
+            System.Linq.Expressions.Expression.Convert(instance, getAsync!.DeclaringType!),
+            getAsync,
+            uri);
+        var lambda = System.Linq.Expressions.Expression.Lambda<System.Func<object, System.Uri, object>>(
+            System.Linq.Expressions.Expression.Convert(call, typeof(object)),
+            instance,
+            uri);
+        return lambda.Compile();
+    }
+}
+
+/// <summary>Probe: raw reinterpretation and unmanaged-memory indirection without any network type reference.</summary>
+internal static class AssemblyWideUnsafeMarshalProbe
+{
+    public static object ReinterpretObject(object value)
+        => System.Runtime.CompilerServices.Unsafe.As<object, byte[]>(ref value)!;
+
+    public static System.IntPtr AllocateUnmanagedMemory()
+        => System.Runtime.InteropServices.Marshal.AllocHGlobal(1);
+
+    public static int ReinterpretBytes(byte[] bytes)
+        => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(bytes)[0];
+
+    public static object CreateHandle(object value)
+        => System.Runtime.InteropServices.GCHandle.Alloc(value);
+}
+
 /// <summary>Probe: non-HTTP egress capability must not depend on an enumerable client-type denylist.</summary>
 internal static class AssemblyWidePingProbe
 {

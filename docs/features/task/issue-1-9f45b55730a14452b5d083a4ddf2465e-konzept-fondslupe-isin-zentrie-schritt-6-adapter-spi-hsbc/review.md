@@ -501,3 +501,156 @@ inventarisierte externe Update-Brücke. Er scannt nicht transitiv den maschinell
 Drittbibliotheken; neue Produktivabhängigkeiten bleiben deshalb weiterhin Review-/Release-Gegenstand
 und dürfen nicht als implizit bewiesen gelten. Innerhalb der Assembly ist die frühere
 Namespace-Indirektionslücke dagegen geschlossen.
+
+## Korrektur-Durchlauf 4 (2026-12-31, final verifizierte Befunde 1/2/3)
+
+### Befund 1: offsetbasiertes BIFF-Framing statt Linearscan
+
+Korrektur in `src/Fondslupe.Web/Adapters/BiffWorkbookStructureGuard.cs:77-259`:
+
+- Die Validierung spiegelt jetzt das physische Lesemodell von ExcelDataReader 3.9: zuerst wird der
+  Workbook-Globals-Substream ab Streambyte 0 bis zu seinem EOF gewalkt; `BOUNDSHEET.lbPlyPos` wird
+  anschließend als **absoluter Offset ab Beginn des Workbook-Streams** interpretiert, nicht als
+  sequentieller Hinweis und nicht relativ zum Globals-EOF (`ValidateBiff8WorkbookStructure`,
+  Zeilen 87-129). Das entspricht der readerseitigen `XlsBiffStream(..., DataOffset, ...)`-Sprunglogik
+  und beseitigt die Scanlücke, bei der vier verschiebende Bytes den Linearscan auf eine falsche
+  Länge brachten, während der Reader per korrigiertem Sheet-Offset die echte FORMULA erreichte.
+- Jeder deklarierte Sheet-Substream wird unabhängig bis zum eigenen EOF gewalkt. Sichtbarkeit ist
+  kein Filter: hidden und very hidden werden gescannt. Ebenso werden chart-, macro-sheet- und
+  VBA-module-Substreams gescannt. `BOUNDSHEET.dt` und `BOF.dt` werden gegen die MS-XLS-Zuordnung
+  `0/1/2/6` ↔ `0x0010/0x0040/0x0020/0x0006` konsistent geprüft; unbekannte Typen und inkonsistente
+  Ziele sind kontrollierte Korruption (Zeilen 108-124). Damit kann Formelmaschinerie weder in einem
+  ausgeblendeten Arbeitsblatt noch in einem Nicht-Worksheet-Substream unsichtbar bleiben.
+- Der Recordwalker verlangt pro Substream einen fixed-length-BIFF8-BOF (`vers=0x0600`), verwirft
+  FILEPASS/verschlüsseltes oder obfuskiertes BIFF, nicht-leere EOF-Records, nested BOF vor EOF,
+  abgeschnittene Recordheader und Recordlängen jenseits des physischen Streamendes
+  (`WalkBiff8Substream`, Zeilen 132-217). BIFF5/BIFF7 und ältere BIFF-Varianten werden nicht tolerant
+  erraten: Sie besitzen abweichende BOF-Längen, BOUNDSHEET-Layouts beziehungsweise raw/single-sheet
+  Formen und liegen damit bewusst außerhalb der verifizierten HSBC-Teilmenge; die Behandlung ist
+  fail-closed statt approximierender Kompatibilität.
+- Die Formelerkennung ist jetzt Formelmaschinerie statt nur `FORMULA`: FORMULA BIFF8/5/2,
+  FORMULA_V3/V4, cached-result STRING, SHRFMLA, ARRAY und TABLE/DATATABLE in ihren BIFF2-/BIFF8-
+  Opcodeformen werden verworfen (`IsFormulaMachineryRecord`, Zeilen 247-259). Der verifizierte
+  Export enthält nachweislich keinerlei solche Records; deshalb ist dies keine heuristische
+  Einschränkung legitimer HSBC-Daten, sondern eine Inventurbedingung.
+- Nach allen erreichbaren Substream-Walks prüft `ValidateSubstreamCoverage` (Zeilen 219-245) die
+  vollständige Abdeckung: Sheet-Substreams dürfen sich weder untereinander noch mit Globals
+  überlappen; nicht deklarierte Bereiche dürfen nur Nullpadding enthalten. Die Reihenfolge ist
+  sicherheitsrelevant: Die exakte Prüfer-Probe wird bereits als **Formelbefund** verworfen, obwohl
+  sie zusätzlich eine nicht-null Lücke enthält. Eine Kontrollmutation ohne FORMULA/STRING beweist
+  separat, dass dieselbe Lücke auch eigenständig verworfen wird.
+
+Regressionen in `tests/Fondslupe.Tests/Adapters/HsbcHoldingsAdapterTests.cs`:
+
+- Exakte Prüfer-Probe byteidentisch committed als
+  `tests/Fondslupe.Tests/Holdings/Fixtures/hsbc-biff-offset-formula-bypass-probe.xls`, SHA-256
+  `b0cc37089f510ecc2e54e12353cb7f3afc942e165f0bc4aceade07358f74c756`.
+  `ExactBiffOffsetFormulaBypassProbe_FailsClosedAtTheOffsetReachedFormulaRecord` (Zeilen 500-517)
+  verifiziert Dateigröße, Hash, eingefügte Vier-Byte-Sequenz und FORMULA-Rohbytes und erwartet die
+  Formeldiagnose bei genau einem Gateway-Abruf.
+- `generate-ole-structure-probes.py` wurde um eine einkommenslose, byteexacte Rekonstruktion dieser
+  Probe erweitert (`build_biff_offset_formula_probe`, Zeilen 171-183; Hashfixpunkt Zeilen 192-196).
+  Der Generator wurde ausgeführt und erzeugte sowohl die alte OLE-Duplikatprobe als auch die neue
+  Offsetprobe byteidentisch erneut; die beiden SHA-256-Werte blieben
+  `7a7db8c8d72d206c556772a699fce0710672f132f308c04f983c20edf67c3d57` beziehungsweise
+  `b0cc37089f510ecc2e54e12353cb7f3afc942e165f0bc4aceade07358f74c756`.
+- Hidden/very-hidden Regressionen (Zeilen 284-308), chart/macro/module-Regressionen
+  (Zeilen 310-340), invalid-dt-Regression (Zeilen 342-356), nested-BOF-Regression (Zeilen 358-375),
+  gezielt begehbare, aber mit Globals überlappende BOF/EOF-Insel als Overlap-Nichtvakuumtest
+  (Zeilen 377-407), Gap-Kontrolle ohne Formelopcods (Zeilen 409-428), BIFF5-Versionsmutation
+  (Zeilen 430-445) und FILEPASS-Mutation (Zeilen 447-463). Der Golden-Import bleibt zugleich der
+  Positivanker gegen Überrejecting des realen Exports.
+
+Beantwortung der offenen Fragen zu Befund 1: Invalide BOUNDSHEET-Typen, Zieloffsets außerhalb des
+Streams, Overlaps, nested BOFs, nicht-leere EOFs und Truncation sind kontrollierte `invalid-format`-
+Befunde. Ältere BIFF-Versionen werden nicht interpretiert, sondern bewusst abgelehnt. Verschlüsselte
+oder obfuschierte Workbooks werden wegen FILEPASS abgelehnt, weil ihre Recordframing-Bytes nicht
+äquivalent mit dem Klartextscan verglichen werden können.
+
+### Befund 2: vollständige 64-bit-OLE-Streamgrößen
+
+Korrektur in `OleCompoundDocumentReader`:
+
+- `ReadValidatedStreamSize` (Zeilen 754-767) liest das CFB-Streamgrößenfeld vollständig als UInt64.
+  Für Major-Version 3 ist ein gesetztes hohes DWORD fail-closed Korruption. MS-CFB verlangt von
+  allgemeinen v3-Readern zwar Toleranz gegenüber historisch uninitialisierten oberen 32 Bit; diese
+  Importgrenze ist bewusst kein allgemeiner OLE-Reader, sondern ein strikter Subset-Validator für
+  kleine verifizierte Workbooks. Eine Truncation auf das niedrige DWORD wäre genau die vom Prüfer
+  gezeigte Parserdivergenz und ist deshalb keine zulässige Toleranz.
+- Major-/Minor- und Sektorgrößenbindung werden zuvor streng geprüft: Minor muss `0x003E` sein,
+  Major 3 bindet Sektor-Shift 9 (512 Bytes), Major 4 bindet Shift 12 (4096 Bytes), Mini-Shift bleibt
+  6 (Zeilen 297-311). Für v4 wird das volle 64-bit-Feld akzeptiert, aber die bestehende harte
+  `MaxStreamBytes`-Grenze und die physische Kettenvalidierung verhindern Integer-/Allocations-
+  eskalationen, bevor eine Extraktion beginnt.
+
+Regression `ExactOleHighDwordStreamSizeProbe_FailsClosedBeforeTruncatingTheSizeTo32Bits`
+(`HsbcHoldingsAdapterTests.cs:526-545`) mutiert die Golden-Fixture deterministisch im Speicher exakt
+an `workbookEntryOffset + 124` auf high-DWORD 1. Der Test verifiziert, dass diese Bytesequence den
+von der Endprüfung gemeldeten SHA-256 `d00a29b083ac1a271880e7418b11198188fb6e9d8dd7dfdb20c812e3be7e44b7`
+ergibt, und erwartet die spezifische high-32-bit-Diagnose bei genau einem Abruf. Eine separate
+binäre Probe-Datei ist dadurch nicht nötig; der Hashanker bleibt byteexact.
+
+### Befund 3: Reflection-/Expression-/Dynamic-Bypass im Metadatenscan
+
+Korrektur in `tests/Fondslupe.Tests/Adapters/AdapterMetadataScan.cs:539-697`:
+
+- Typebasiert verboten sind jetzt die zentralen spätgebundenen Memberträger `MethodBase`,
+  `FieldInfo`, `MethodInfo`, `ConstructorInfo`, `PropertyInfo`, `EventInfo`, `TypeInfo`,
+  `BindingFlags` sowie die Reflection-Erweiterungstypen `RuntimeReflectionExtensions`,
+  `TypeExtensions` und `IntrospectionExtensions`. Das schließt den wesentlichen Bypass, bei dem die
+  kompilierte Probe nur `FieldInfo`/`MethodInfo` trägt und niemals `System.Net` benennt.
+- Der komplette Namespace `System.Linq.Expressions` ist verboten; zusätzlich werden
+  `Expression.Call`, `Expression.Compile` und `LambdaExpression.Compile` methodenebene benannt.
+  Damit sind sowohl der Bau als auch die Kompilierung von Expression Trees erkannt.
+- Methodenebene verboten sind unter anderem `Type.GetType`, `Type.GetMethod/GetField/GetProperty/
+  GetConstructor/GetEvent/GetMember/GetNestedType/GetDefaultMembers`, `Type.InvokeMember`,
+  `FieldInfo.GetValue/SetValue`, `PropertyInfo.GetValue/SetValue`, `ConstructorInfo.Invoke`,
+  `MethodBase/MethodInfo.Invoke`, `Delegate.CreateDelegate/DynamicInvoke`,
+  `Assembly.GetType(s)/GetExportedTypes` und `Module.GetType(s)` (Zeilen 602-697).
+- Rohe Reinterpretation und unmanaged-memory Indirection werden über `Unsafe`,
+  `UnsafeAccessorAttribute`, `Marshal`, `MemoryMarshal`, `CollectionsMarshal`, `NativeMemory` und
+  `GCHandle` erkannt. Bestehende dynamische Oberflächen (`Reflection.Emit`, `AssemblyLoadContext`,
+  `DispatchProxy`, C#-Runtimebinder/CallSites, `NativeLibrary`, P/Invoke und Prozessstart) bleiben
+  assemblyweit verboten beziehungsweise positiv inventarisiert.
+- Bewusst kalibriert: Es gibt keine pauschale Namespace-Sperre `System.Reflection` und keine
+  `MemberInfo`-Sperre. Der legitime Produktivcode verwendet `value.GetType().Name`; der C#-Compiler
+  löst `.Name` als `MemberInfo.get_Name` auf, ebenso tragen Blazor/Updatecode passive
+  `Assembly`-Typreferenzen. Eine Breitensperre wäre daher ein erwiesener false positive, ohne die
+  eigentliche late-bound Fähigkeit zusätzlich zu schließen. Verboten sind die gefährlichen Member-
+  konkretisierungen und Lookup-/Invoke-Methoden, nicht gewöhnliche Type-Introspektion.
+
+Regressionen:
+
+- `AssemblyWideReflectionExpressionProbe` (`tests/Fondslupe.Tests/Adapters/SmuggleProbes/AssemblyWideSmuggleProbes.cs`)
+  ist die kompilierte, niemals ausgeführte Endprüfungsform ohne direkte `System.Net`-Metadatenreferenz:
+  `Type.GetField` + `FieldInfo.GetValue` erreichen den privaten Gateway-Client,
+  `Type.GetMethod`/`GetProperty`, `PropertyInfo.GetValue`, `MethodInfo.Invoke` und ein kompilierter
+  Expression Tree verbergen den eigentlichen Aufruf.
+  `AssemblyWideScan_DetectsReflectionExpressionIndirectionWithoutAnySystemNetReference`
+  (`AdapterMetadataScanTests.cs:143-157`) erwartet alle diese Einzelnachweise und zugleich explizit
+  kein `System.Net`-Finding — der Nachweis ist also nicht vakuum durch die Netzwerkdenylist.
+- `AssemblyWideUnsafeMarshalProbe` und `AssemblyWideScan_DetectsUnsafeAndMarshalIndirectionWithoutAnySystemNetReference`
+  (`AdapterMetadataScanTests.cs:159-169`) beweisen `Unsafe`, `Marshal`, `MemoryMarshal` und
+  `GCHandle` ohne jede Netzwerktypreferenz.
+- Der Produktivscan bleibt sauber; damit ist zugleich nachgewiesen, dass die kalibrierte
+  Reflection-Oberfläche die legitimen passiven `GetType().Name`/`Assembly`-Verwendungen nicht
+  überrejectet.
+
+Ehrliche Restgrenze zu Befund 3: Der Scan ist ein best-effort, assemblyweiter Metadatenbeweis für
+die kompilierte Produktiv-Assembly, kein vollständiger böswilliger-Autor-Beweis. Er scannt nicht
+den maschinellen oder reflektiven Interna-Code transitiver Drittbibliotheken; eine neu hinzugefügte
+Serialisierungs-, Proxy- oder Native-Interop-Bibliothek könnte selbst Reflection verwenden und muss
+weiterhin als Dependency-/Review-Freigabe betrachtet werden. Ebenso sind zukünftige unsafe-Projekt-
+einstellungen und rohe Zeigerarithmetik eine bewusst zu reviewende Projektänderung; sie sind heute in
+der Produktivcodebasis nicht aktiviert und nicht inventarisiert. Diese Grenzen schwächen den konkreten
+Befund nicht: Die gezeigte managed Reflection-/Expression-Kette ohne `System.Net`-Referenz ist in der
+eigenen Assembly jetzt direkt erkennbar und durch kompilierte Proben regressionssicher.
+
+### Gesamtbewertung des vierten Korrekturdurchlaufs
+
+Alle drei final verifizierten Befunde sind an der jeweils benannten Ursache korrigiert, nicht nur an
+den mitgelieferten Einzelproben: physisches BIFF-Substream-Framing statt Linearscan, vollständige
+CFB-Größenbindung statt UInt32-Truncation und capability-orientierte Reflection-/Codegen-Erkennung
+statt bloßer Netzwerktyp-Denylist. Die exakten Prüferproben sind hashverankert, die wichtigsten
+Nicht-Vakuum- und Positivanker laufen im selben Testbestand. Verbleibende Grenzen sind oben explizit
+und bewusst als strict-subset beziehungsweise best-effort-static-scan deklariert.

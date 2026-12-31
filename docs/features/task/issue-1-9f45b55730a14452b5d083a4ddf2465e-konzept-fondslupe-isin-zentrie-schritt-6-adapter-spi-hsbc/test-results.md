@@ -149,3 +149,48 @@ Auflösung des Services, ein einzelner headless Abruf, Pflichtvalidierung und ap
 | OLE-Duplikatprobe | SHA-256 `7a7db8c8d72d206c556772a699fce0710672f132f308c04f983c20edf67c3d57`; einziger baumsichtbarer Workbook-Stream 212992 Bytes, xlrd 1297×8, Apple-Zeile unverändert, genau ein FORMULA-Record bei Stream-Offset 57337 (Container-Rohoffset 57849); zweiter verwaister Workbook-Verzeichniseintrag zeigt auf neutralen 4096-Byte-Stream |
 | DIFAT-Amplifikationsprobe | kontrolliertes `invalid-format` mit früher physikalischer Diagnose; gefilterter OLE-Regressionslauf etwa 40 ms statt Milliarden FAT-Einträgen |
 | Produktiv-Metadatenscan | Produktiv-Assembly scannt sauber; legitime passive `IPAddress`/`AddressFamily`-Wertnutzung bleibt bestehen, während HTTP-/Ping-/NativeLibrary-/Generika-/Attributproben erkannt werden |
+
+---
+
+## Korrektur-Durchlauf 4 (2026-12-31, finale Befunde BIFF-Offsets / OLE-64-bit / Reflection-Bypass)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test` (vollständig, Debug) | **319/319 bestanden**, 0 Fehler, 0 übersprungen |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format --verify-no-changes` | **sauber**, Exit 0 |
+| Generator-Reproduktion OLE-Proben | byteidentisch; SHA-256 unverändert beziehungsweise exakt erwartet |
+
+### Neue Tests des vierten Korrekturdurchlaufs (15 netto gegenüber Durchlauf 3)
+
+| Testdatei | Tests | Inhalt |
+|---|---|---|
+| `HsbcHoldingsAdapterTests` | +13 | Exakte BIFF-Offset-Prüferprobe mit Hashanker; hidden/very-hidden Worksheets; chart/macro/module Substreams; invalid BOUNDSHEET type; nested BOF; gezielt begehbare Overlap-Insel; Gap-Kontrolle ohne Formelopcodes; Nicht-BIFF8-Version; FILEPASS; exakte OLE-high-DWORD-Probe |
+| `AdapterMetadataScanTests` | +2 | Exakte kompilierte Reflection-/Expression-Indirektionsprobe ohne `System.Net`-Referenz; Unsafe/Marshal/MemoryMarshal/GCHandle-Indirektion ebenfalls ohne `System.Net`-Referenz |
+
+### Fehler-Injektionen und erwartete Diagnosen
+
+| Injektion | Ergebnis |
+|---|---|
+| Vier Bytes `00 00 e8 03` nach Globals-EOF plus um vier erhöhtem absolutem BOUNDSHEET-Ziel (exakte Prüfer-Probe) | `invalid-format` mit **Formeldiagnose**, nicht nur Gap-Diagnose; genau ein Gateway-Abruf |
+| Dieselbe Probe mit neutralisiertem FORMULA- und STRING-Opcode | weiterhin `invalid-format`, jetzt wegen nicht-null unreachbarer Bytes — Coverage-Regel ist nicht vakuum |
+| FORMULA in hidden/very-hidden Worksheet | verworfen; Sichtbarkeit ist kein Scanfilter |
+| FORMULA in konsistent mutiertem chart/macro/module Substream | verworfen; Nicht-Worksheet-Substreams bleiben Scanoberfläche |
+| BOUNDSHEET.dt außerhalb `0/1/2/6` | kontrolliertes `invalid-format` vor Targetinterpretation |
+| nested BOF innerhalb eines Sheet-Substreams | kontrolliertes `invalid-format` statt Framing-Neustart |
+| kleine begehbare BOF/EOF-Insel innerhalb der Globals-SST-Payload als BOUNDSHEET-Ziel | Overlap-Diagnose nach erfolgreichem Targetwalk — kein vakuum durch Truncation |
+| BOF-Version `0x0500` | fail-closed als Nicht-BIFF8; kein Erraten von BIFF5-Framing |
+| FILEPASS-Opcode | fail-closed als encrypted/obfuscated |
+| High-DWORD=1 im 64-bit-Streamgrößenfeld eines v3-CFB | fail-closed mit spezifischer high-32-bit-Diagnose, keine UInt32-Truncation |
+
+### Probe- und Scanverifikation des vierten Korrekturdurchlaufs
+
+| Nachweis | Ergebnis |
+|---|---|
+| BIFF-Offsetprobe | committed als `hsbc-biff-offset-formula-bypass-probe.xls`; SHA-256 `b0cc37089f510ecc2e54e12353cb7f3afc942e165f0bc4aceade07358f74c756`; Größe 216576 Bytes; eingefügte Bytes und FORMULA-Rohposition im Test verankert |
+| Generator-Reproduzierbarkeit | `generate-ole-structure-probes.py` erzeugt die BIFF-Offsetprobe und die frühere OLE-Duplikatprobe byteidentisch erneut; der Generator enthält den erwarteten SHA-256 als Fixpunkt |
+| OLE-high-DWORD-Probe | deterministische In-memory-Mutation der Golden-Fixture; SHA-256 exakt `d00a29b083ac1a271880e7418b11198188fb6e9d8dd7dfdb20c812e3be7e44b7` |
+| Produktiv-Metadatenscan | weiterhin sauber — kein Überrejecting legitimer `GetType().Name`/passiver Assembly-Verwendungen |
+| Reflection-/Expression-Probe | erkannt über `Type.GetField`, `FieldInfo.GetValue`, `Type.GetMethod`, `Type.GetProperty`, `PropertyInfo.GetValue`, `MethodBase/MethodInfo.Invoke`, Expression-Tree und Compile; zugleich nachweislich ohne `System.Net`-Finding |
+| Unsafe-/Marshal-Probe | `Unsafe`, `Marshal`, `MemoryMarshal` und `GCHandle` erkannt, ohne jede Netzwerktypreferenz |
+| Golden-Import-Positivanker | weiterhin erfolgreich über denselben Adapterpfad; die strict-subset-Framingregeln überrejecten den realen Export nicht |

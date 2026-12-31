@@ -8,18 +8,45 @@ namespace Fondslupe.Web.Adapters;
 /// deliberately resolves formula cells to their cached values — a formula with a cached result
 /// is indistinguishable from a directly typed value at the reader API, and an uncached formula
 /// degrades to the same null/empty shape as a legitimately empty cell. The verified HSBC export
-/// is machine-generated and contains no formula records at all, so any FORMULA record anywhere
-/// in the workbook stream is structural corruption evidence and fails closed. The guard extracts
-/// the Workbook stream from the OLE compound container with a minimal, allocation-bounded reader
-/// and walks the length-prefixed BIFF record chain — the same chain ExcelDataReader parses, so a
-/// derailed chain can never yield a successful import (the reader fails on it first).
+/// is machine-generated and contains no formula records at all, so any formula-cell machinery in
+/// the workbook stream is structural corruption evidence and fails closed. The guard extracts the
+/// Workbook stream from the OLE compound container with a minimal, allocation-bounded reader and
+/// then mirrors the reader's physical BIFF framing instead of scanning linearly: workbook globals
+/// are walked up to their EOF record, every BOUNDSHEET offset is interpreted as an absolute offset
+/// from the start of the Workbook stream, and each worksheet/chart/macro/module substream is walked from
+/// that offset up to its own EOF record. Bytes outside those substreams may only be zero padding;
+/// non-zero gaps, overlaps, truncated chains, encrypted streams and non-BIFF8 workbook shapes are
+/// fail-closed corruption. Older BIFF versions are deliberately outside the verified HSBC subset,
+/// which removes their different BOUNDSHEET/raw-single-sheet framing from the reader/guard threat
+/// model rather than trying to emulate them loosely.
 /// </summary>
 internal static class BiffWorkbookStructureGuard
 {
-    // BIFF record opcodes for formula cells: FORMULA (BIFF8/5/2), FORMULA_V3, FORMULA_V4.
+    private const ushort BofRecord = 0x0809;
+    private const ushort EofRecord = 0x000A;
+    private const ushort BoundSheetRecord = 0x0085;
+    private const ushort FilePassRecord = 0x002F;
+
+    // FORMULA (BIFF8/5/2), FORMULA_V3 and FORMULA_V4 are the cell records whose eight cached-value
+    // bytes ExcelDataReader resolves beneath the value API. STRING carries the cached text result
+    // of such a cell. SHRFMLA, ARRAY and TABLE/DATATABLE are the formula-cell-block companions:
+    // they do not themselves carry the cell cache, but they exist only as formula machinery and
+    // are therefore rejected as structural evidence as well.
     private const ushort FormulaRecord = 0x0006;
     private const ushort FormulaRecordV3 = 0x0206;
     private const ushort FormulaRecordV4 = 0x0406;
+    private const ushort FormulaStringRecordV2 = 0x0007;
+    private const ushort ArrayRecordV2 = 0x0021;
+    private const ushort TableRecordV2 = 0x0036;
+    private const ushort Table2RecordV2 = 0x0037;
+    private const ushort SharedFormulaRecordV2 = 0x00BC;
+    private const ushort FormulaStringRecord = 0x0207;
+    private const ushort ArrayRecord = 0x0221;
+    private const ushort TableRecord = 0x0236;
+    private const ushort SharedFormulaRecord = 0x04BC;
+
+    private const ushort Biff8Version = 0x0600;
+    private const ushort WorkbookGlobalsType = 0x0005;
 
     private static readonly byte[] OleCompoundMagic = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
 
@@ -43,38 +70,201 @@ internal static class BiffWorkbookStructureGuard
                 "The HSBC workbook stream starts with a nested OLE compound document instead of a raw BIFF workbook header.");
         }
 
-        if (ContainsFormulaRecord(workbookStream))
-        {
-            throw new AdapterException(
-                "invalid-format",
-                "The HSBC workbook contains formula cells; the verified export delivers plain values only, so formulas are treated as corruption instead of trusting or dropping their cached results.");
-        }
-
+        ValidateBiff8WorkbookStructure(workbookStream);
         return workbookStream;
     }
 
     /// <summary>
-    /// Walks the length-prefixed BIFF record chain. Returns true on the first formula record.
-    /// A corrupted chain simply ends the walk — ExcelDataReader parses the same chain and fails
-    /// controlled on it, so no importing path exists for a chain this scan cannot follow.
+    /// Validates the strict BIFF8 substream framing that ExcelDataReader 3.9 physically uses.
+    /// BOUNDSHEET.lbPlyPos is absolute from byte zero of the Workbook stream, not relative to the
+    /// globals EOF and not a sequential next-record hint. A linear scan can therefore skip exactly
+    /// the bytes the reader later reaches through that offset. This method first walks globals to
+    /// EOF, then jumps to every declared sheet offset — including hidden/very-hidden worksheets
+    /// and chart, macro-sheet and VBA-module substreams — and walks each complete substream
+    /// independently. Only after every reachable substream has
+    /// been scanned are overlaps and non-zero unreachable bytes rejected; consequently the scan
+    /// finding is a formula finding even when the file additionally contains a malicious gap.
     /// </summary>
-    private static bool ContainsFormulaRecord(byte[] stream)
+    private static void ValidateBiff8WorkbookStructure(byte[] stream)
     {
-        var position = 0;
-        while (position + 4 <= stream.Length)
+        var globals = WalkBiff8Substream(stream, 0, "workbook globals", collectBoundSheets: true, out var boundSheets);
+        if (globals.BofType != WorkbookGlobalsType)
         {
-            var opcode = BinaryPrimitives.ReadUInt16LittleEndian(stream.AsSpan(position, 2));
-            var length = BinaryPrimitives.ReadUInt16LittleEndian(stream.AsSpan(position + 2, 2));
-            if (opcode is FormulaRecord or FormulaRecordV3 or FormulaRecordV4)
-            {
-                return true;
-            }
-
-            position += 4 + length;
+            throw InvalidBiff("The first BIFF substream is not the BIFF8 workbook-globals stream of the verified export.");
         }
 
-        return false;
+        if (boundSheets.Count == 0)
+        {
+            throw InvalidBiff("The workbook globals do not declare any sheet substream.");
+        }
+
+        var sheetWalks = new List<SubstreamWalk>(boundSheets.Count);
+        foreach (var boundSheet in boundSheets)
+        {
+            if (boundSheet.StartOffset >= (uint)stream.Length)
+            {
+                throw InvalidBiff("A BOUNDSHEET record points outside the workbook stream.");
+            }
+
+            if (boundSheet.Visibility > 2 || boundSheet.SheetType is not (0x00 or 0x01 or 0x02 or 0x06))
+            {
+                throw InvalidBiff("A BOUNDSHEET record declares an invalid hidden state or sheet type.");
+            }
+
+            var sheet = WalkBiff8Substream(stream, boundSheet.StartOffset, $"sheet '{boundSheet.Name}'", collectBoundSheets: false, out _);
+            var expectedBofType = boundSheet.SheetType switch
+            {
+                0x00 => 0x0010, // worksheet or dialog sheet
+                0x01 => 0x0040, // Excel 4.0 macro sheet
+                0x02 => 0x0020, // chart sheet
+                _ => 0x0006, // Visual Basic module
+            };
+            if (sheet.BofType != expectedBofType)
+            {
+                throw InvalidBiff("A BOUNDSHEET target does not start the worksheet, chart, macro or module substream declared by its type.");
+            }
+
+            sheetWalks.Add(sheet);
+        }
+
+        ValidateSubstreamCoverage(stream, globals, sheetWalks);
     }
+
+    private static SubstreamWalk WalkBiff8Substream(
+        byte[] stream,
+        long startOffset,
+        string description,
+        bool collectBoundSheets,
+        out List<BoundSheetInfo> boundSheets)
+    {
+        boundSheets = new List<BoundSheetInfo>();
+        var position = startOffset;
+        var isFirstRecord = true;
+        ushort bofType = 0;
+
+        while (true)
+        {
+            if (position < 0 || position + 4 > stream.Length)
+            {
+                throw InvalidBiff($"The {description} substream is truncated before a complete BIFF record header.");
+            }
+
+            var opcode = BinaryPrimitives.ReadUInt16LittleEndian(stream.AsSpan((int)position, 2));
+            var length = BinaryPrimitives.ReadUInt16LittleEndian(stream.AsSpan((int)position + 2, 2));
+            var recordEnd = position + 4L + length;
+            if (recordEnd > stream.Length)
+            {
+                throw InvalidBiff($"The {description} substream declares a record beyond the physical end of the workbook stream.");
+            }
+
+            if (isFirstRecord)
+            {
+                if (opcode != BofRecord || length != 16)
+                {
+                    throw InvalidBiff($"The {description} substream does not start with the fixed-length BIFF8 BOF record.");
+                }
+
+                var version = BinaryPrimitives.ReadUInt16LittleEndian(stream.AsSpan((int)position + 4, 2));
+                bofType = BinaryPrimitives.ReadUInt16LittleEndian(stream.AsSpan((int)position + 6, 2));
+                if (version != Biff8Version)
+                {
+                    throw InvalidBiff("The workbook is not BIFF8; BIFF5 and older raw/single-sheet framings are outside the verified HSBC subset and fail closed.");
+                }
+            }
+            else if (opcode == BofRecord)
+            {
+                throw InvalidBiff($"The {description} substream contains a nested BOF before its EOF record.");
+            }
+
+            if (opcode == FilePassRecord)
+            {
+                throw InvalidBiff("The workbook is encrypted or obfuscated; encrypted BIFF framing cannot be scanned equivalently and fails closed.");
+            }
+
+            if (opcode == EofRecord && length != 0)
+            {
+                throw InvalidBiff($"The {description} substream carries a malformed non-empty EOF record.");
+            }
+
+            if (IsFormulaMachineryRecord(opcode))
+            {
+                throw new AdapterException(
+                    "invalid-format",
+                    "The HSBC workbook contains formula cells or formula-cell machinery; the verified export delivers plain values only, so formulas are treated as corruption instead of trusting or dropping their cached results.");
+            }
+
+            if (collectBoundSheets && opcode == BoundSheetRecord)
+            {
+                if (length < 8)
+                {
+                    throw InvalidBiff("A BOUNDSHEET record is too short to carry its absolute sheet offset and name.");
+                }
+
+                var contentOffset = (int)position + 4;
+                var sheetOffset = BinaryPrimitives.ReadUInt32LittleEndian(stream.AsSpan(contentOffset, 4));
+                var visibility = stream[contentOffset + 4];
+                var sheetType = stream[contentOffset + 5];
+                var nameLength = stream[contentOffset + 6];
+                boundSheets.Add(new BoundSheetInfo(sheetOffset, visibility, sheetType, $"#{boundSheets.Count} ({nameLength} characters)"));
+            }
+
+            position = recordEnd;
+            isFirstRecord = false;
+            if (opcode == EofRecord)
+            {
+                return new SubstreamWalk(startOffset, recordEnd, bofType);
+            }
+        }
+    }
+
+    private static void ValidateSubstreamCoverage(byte[] stream, SubstreamWalk globals, IReadOnlyList<SubstreamWalk> sheetWalks)
+    {
+        var cursor = globals.EndOffset;
+        foreach (var sheet in sheetWalks.OrderBy(walk => walk.StartOffset))
+        {
+            if (sheet.StartOffset < cursor)
+            {
+                throw InvalidBiff("Worksheet substreams overlap each other or the workbook globals; ambiguous offsets fail closed.");
+            }
+
+            RejectNonZeroPadding(stream, cursor, sheet.StartOffset);
+            cursor = sheet.EndOffset;
+        }
+
+        RejectNonZeroPadding(stream, cursor, stream.Length);
+    }
+
+    private static void RejectNonZeroPadding(byte[] stream, long startInclusive, long endExclusive)
+    {
+        for (var position = startInclusive; position < endExclusive; position++)
+        {
+            if (stream[position] != 0)
+            {
+                throw InvalidBiff("The workbook stream carries non-zero bytes outside the scanned workbook-globals and sheet substreams.");
+            }
+        }
+    }
+
+    private static bool IsFormulaMachineryRecord(ushort opcode)
+        => opcode is FormulaRecord
+            or FormulaRecordV3
+            or FormulaRecordV4
+            or FormulaStringRecordV2
+            or ArrayRecordV2
+            or TableRecordV2
+            or Table2RecordV2
+            or SharedFormulaRecordV2
+            or FormulaStringRecord
+            or ArrayRecord
+            or TableRecord
+            or SharedFormulaRecord;
+
+    private static AdapterException InvalidBiff(string message)
+        => new("invalid-format", $"The HSBC workbook stream is structurally malformed: {message}");
+
+    private sealed record BoundSheetInfo(uint StartOffset, byte Visibility, byte SheetType, string Name);
+
+    private sealed record SubstreamWalk(long StartOffset, long EndOffset, ushort BofType);
 }
 
 /// <summary>
@@ -105,11 +295,22 @@ internal static class OleCompoundDocumentReader
             throw Invalid("The OLE document is shorter than its header.");
         }
 
+        var minorVersion = ReadUInt16(document, 24);
+        var majorVersion = ReadUInt16(document, 26);
         var sectorShift = ReadUInt16(document, 30);
         var miniSectorShift = ReadUInt16(document, 32);
-        if (sectorShift is < 9 or > 12 || miniSectorShift != 6)
+        if (minorVersion != 0x003E || majorVersion is not (3 or 4))
         {
-            throw Invalid("The OLE document declares unsupported sector sizes.");
+            throw Invalid("The OLE document declares an unsupported compound-file version.");
+        }
+
+        // [MS-CFB] binds the sector shift to the major version: version 3 means 512-byte
+        // sectors, version 4 means 4096-byte sectors. Accepting independent combinations would
+        // create parser disagreement over the physical sector lattice.
+        var expectedSectorShift = majorVersion == 3 ? 9 : 12;
+        if (sectorShift != expectedSectorShift || miniSectorShift != 6)
+        {
+            throw Invalid("The OLE document declares sector sizes inconsistent with its compound-file version.");
         }
 
         var sectorSize = 1 << sectorShift;
@@ -146,7 +347,7 @@ internal static class OleCompoundDocumentReader
 
         byte[]? miniStream = null;
         var rootStartSector = ReadUInt32(directoryBytes, 116);
-        var rootStreamSize = ReadUInt32(directoryBytes, 120);
+        var rootStreamSize = ReadValidatedStreamSize(directoryBytes, 120, majorVersion, "root mini stream");
         if (rootStartSector != EndOfChain && rootStreamSize > 0)
         {
             miniStream = ReadChain(document, fat, sectorSize, rootStartSector, rootStreamSize);
@@ -168,7 +369,7 @@ internal static class OleCompoundDocumentReader
             var nameLength = ReadUInt16(directoryBytes, offset + 64);
             var entryType = directoryBytes[offset + 66];
             var startSector = ReadUInt32(directoryBytes, offset + 116);
-            var streamSize = ReadUInt32(directoryBytes, offset + 120);
+            var streamSize = ReadValidatedStreamSize(directoryBytes, offset + 120, majorVersion, "directory stream");
 
             if (offset > 0 && entryType == 5)
             {
@@ -536,6 +737,35 @@ internal static class OleCompoundDocumentReader
         => offset + 4 <= bytes.Length
             ? BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(offset, 4))
             : throw Invalid("The OLE document is truncated.");
+
+    private static ulong ReadUInt64(byte[] bytes, int offset)
+        => offset + 8 <= bytes.Length
+            ? BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(offset, 8))
+            : throw Invalid("The OLE document is truncated.");
+
+    /// <summary>
+    /// Reads the full 64-bit CFB stream-size field. Version-3 readers are required by MS-CFB to
+    /// tolerate uninitialized high DWORDs for compatibility, but this importing boundary is a
+    /// strict subset rather than a general reader: a set high DWORD is not explainable as the
+    /// size of a small verified workbook and therefore fails closed instead of being truncated
+    /// to the low 32 bits. Version-4 uses the full field, which the bounded input ceiling rejects
+    /// long before integer conversion or chain truncation can become ambiguous.
+    /// </summary>
+    private static long ReadValidatedStreamSize(byte[] bytes, int offset, ushort majorVersion, string description)
+    {
+        var size = ReadUInt64(bytes, offset);
+        if (majorVersion == 3 && size > 0xFFFFFFFFUL)
+        {
+            throw Invalid($"The OLE {description} size carries a non-zero high 32-bit word in a version-3 compound document.");
+        }
+
+        if (size > MaxStreamBytes)
+        {
+            throw Invalid($"The OLE {description} size exceeds the bounded read size.");
+        }
+
+        return (long)size;
+    }
 
     private static AdapterException Invalid(string message)
         => new("invalid-format", $"The HSBC workbook could not be read as an OLE compound document: {message}");

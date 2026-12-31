@@ -282,6 +282,187 @@ public sealed class HsbcHoldingsAdapterTests
     }
 
     /// <summary>
+    /// Hidden and very-hidden worksheets remain reader-reachable through BOUNDSHEET: visibility
+    /// suppresses UI display, not substream interpretation. The offset walk therefore ignores
+    /// visibility as a filtering criterion. Mutating only that byte must never make the cached
+    /// formula in the same worksheet invisible to the guard.
+    /// </summary>
+    [Theory]
+    [InlineData(1, "hidden")]
+    [InlineData(2, "very hidden")]
+    public async Task FormulaInHiddenOrVeryHiddenWorksheet_IsStillRejected(byte visibility, string scenario)
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var visibilityOffset = FindFirstBoundSheetVisibilityOffset(probe);
+        Assert.Equal(0, probe[visibilityOffset]);
+        probe[visibilityOffset] = visibility;
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("formula", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(scenario));
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Chart, macro-sheet and VBA-module substreams are reader-addressable workbook substreams
+    /// even though they are not worksheet value surfaces. The guard must not use the BOUNDSHEET
+    /// type as a scan filter: a FORMULA opcode in each of these substream shapes remains
+    /// corruption evidence. The mutations keep BOUNDSHEET.dt and the target BOF.dt consistent.
+    /// </summary>
+    [Theory]
+    [InlineData(0x02, 0x0020, "chart")]
+    [InlineData(0x01, 0x0040, "macro")]
+    [InlineData(0x06, 0x0006, "module")]
+    public async Task FormulaInChartMacroOrModuleSubstream_IsStillRejected(int sheetType, int bofType, string scenario)
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var boundSheetOffset = FindFirstBoundSheetRecordOffset(probe);
+        var workbookOffset = FindRegularWorkbookStreamOffset(probe);
+        var sheetTarget = (int)BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(boundSheetOffset + 4, 4));
+        var sheetOffset = workbookOffset + sheetTarget;
+        Assert.Equal(0, probe[boundSheetOffset + 9]);
+        Assert.Equal(0x0010, BinaryPrimitives.ReadUInt16LittleEndian(probe.AsSpan(sheetOffset + 6, 2)));
+        probe[boundSheetOffset + 9] = (byte)sheetType;
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(sheetOffset + 6, 2), (ushort)bofType);
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("formula", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(scenario));
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task InvalidBoundSheetType_FailsClosedBeforeTargetInterpretation()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var boundSheetOffset = FindFirstBoundSheetRecordOffset(probe);
+        probe[boundSheetOffset + 9] = 3; // outside the MS-XLS dt inventory 0/1/2/6
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("invalid hidden state or sheet type", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task NestedBofInsideSheetSubstream_FailsClosedInsteadOfRestartingFraming()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var workbookOffset = FindRegularWorkbookStreamOffset(probe);
+        var sheetOffset = workbookOffset + 56755;
+        var firstRecordAfterBof = sheetOffset + 20; // fixed four-byte header plus sixteen-byte BIFF8 BOF payload
+        Assert.NotEqual(0x0809, BinaryPrimitives.ReadUInt16LittleEndian(probe.AsSpan(firstRecordAfterBof, 2)));
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(firstRecordAfterBof, 2), 0x0809);
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("nested BOF", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Builds a tiny well-formed sheet BOF/EOF island inside the opaque payload of the large
+    /// workbook-globals SST record, then points BOUNDSHEET at it. The island itself can be
+    /// walked, so rejection must come from the coverage check proving overlap with globals —
+    /// not from a truncated fake substream or from non-zero tail bytes.
+    /// </summary>
+    [Fact]
+    public async Task SheetOffsetOverlappingWorkbookGlobals_FailsClosedAfterWalkingTheTarget()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var boundSheetOffset = FindFirstBoundSheetRecordOffset(probe);
+        var workbookOffset = FindRegularWorkbookStreamOffset(probe);
+        const int overlappingTarget = 1000; // inside the first large SST record payload, before the globals EOF at 56751
+        BinaryPrimitives.WriteUInt32LittleEndian(probe.AsSpan(boundSheetOffset + 4, 4), overlappingTarget);
+        var fakeSubstream = new byte[24];
+        fakeSubstream[0] = 0x09;
+        fakeSubstream[1] = 0x08;
+        fakeSubstream[2] = 0x10; // fixed BIFF8 BOF payload length 16
+        fakeSubstream[5] = 0x06; // version 0x0600
+        fakeSubstream[6] = 0x10; // worksheet BOF type 0x0010
+        fakeSubstream[20] = 0x0A; // zero-length EOF immediately after the BOF
+        fakeSubstream.CopyTo(probe, workbookOffset + overlappingTarget);
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.True(exception.Message.Contains("overlap", StringComparison.OrdinalIgnoreCase), exception.Message);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Non-vacuum control for the gap/coverage rule on the exact final-verification probe:
+    /// neutralizing the FORMULA opcode must not make the four inserted non-zero bytes
+    /// acceptable. The rejection then comes from unreachable non-zero coverage rather than
+    /// formula detection.
+    /// </summary>
+    [Fact]
+    public async Task ExactBiffOffsetProbeWithoutFormula_StillFailsOnNonZeroUnreachableGap()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.BiffOffsetFormulaBypassProbeFile);
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(57341 + 512, 2), 0x0000); // FORMULA
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(57370 + 512, 2), 0x0000); // cached-result STRING companion
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("outside the scanned", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task NonBiff8WorkbookVersion_FailsClosedInsteadOfGuessingLegacyFraming()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var workbookOffset = FindRegularWorkbookStreamOffset(probe);
+        Assert.Equal(0x0600, BinaryPrimitives.ReadUInt16LittleEndian(probe.AsSpan(workbookOffset + 4, 2)));
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(workbookOffset + 4, 2), 0x0500);
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("not BIFF8", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    [Fact]
+    public async Task FilePassRecord_FailsClosedBecauseEncryptedBiffCannotBeScannedEquivalently()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.FormulaCachedIsinFile);
+        var workbookOffset = FindRegularWorkbookStreamOffset(probe);
+        var firstRecordAfterGlobalsBof = workbookOffset + 20;
+        BinaryPrimitives.WriteUInt16LittleEndian(probe.AsSpan(firstRecordAfterGlobalsBof, 2), 0x002F);
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("encrypted or obfuscated", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
     /// Exact final-acceptance OLE probe: the tree-reachable Workbook stream is the valid
     /// 212992-byte workbook of the cached-formula fixture and contains one FORMULA record; a
     /// later orphaned duplicate directory entry carries the same accepted name but points to a
@@ -303,6 +484,63 @@ public sealed class HsbcHoldingsAdapterTests
 
         Assert.Equal("invalid-format", exception.ErrorCode);
         Assert.Contains("duplicate workbook stream", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Exact final-verification probe, byte-identical including its SHA-256: four bytes
+    /// `00 00 e8 03` were inserted immediately after the workbook-globals EOF and the
+    /// BOUNDSHEET target was advanced by the same four bytes. A linear scan interprets those
+    /// bytes as a length-1000 record and jumps beyond the real FORMULA record at 57341, while
+    /// ExcelDataReader jumps to the adjusted absolute sheet offset and evaluates the formula.
+    /// The offset-following guard must therefore reject this file specifically as formula
+    /// corruption; rejection only because of the non-zero gap would not prove the regression.
+    /// </summary>
+    [Fact]
+    public async Task ExactBiffOffsetFormulaBypassProbe_FailsClosedAtTheOffsetReachedFormulaRecord()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.BiffOffsetFormulaBypassProbeFile);
+        Assert.Equal(216576, probe.Length);
+        Assert.Equal(
+            "b0cc37089f510ecc2e54e12353cb7f3afc942e165f0bc4aceade07358f74c756",
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(probe)).ToLowerInvariant());
+        Assert.Equal(new byte[] { 0x00, 0x00, 0xE8, 0x03 }, probe.Skip(56755 + 512).Take(4).ToArray());
+        Assert.Equal(new byte[] { 0x06, 0x00, 0x19, 0x00 }, probe.Skip(57341 + 512).Take(4).ToArray());
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("formula", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, gateway.CallCount);
+    }
+
+    /// <summary>
+    /// Exact final-verification CFB probe, byte-identical including its SHA-256: the workbook
+    /// directory entry is unchanged except that the high DWORD of its 64-bit stream-size field
+    /// is one. Ignoring the upper word makes the malformed file importable; the strict CFB
+    /// subset must instead read the full field and fail closed before chain extraction.
+    /// </summary>
+    [Fact]
+    public async Task ExactOleHighDwordStreamSizeProbe_FailsClosedBeforeTruncatingTheSizeTo32Bits()
+    {
+        var probe = AdapterFixture.Load(AdapterFixture.GoldenFile);
+        var directorySector = (int)BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(48, 4));
+        var workbookEntryOffset = 512 + (directorySector * 512) + 128;
+        probe[workbookEntryOffset + 124] = 1; // high DWORD of the 64-bit stream size, exactly the final-verification mutation
+        Assert.Equal(243200, probe.Length);
+        Assert.Equal(
+            "d00a29b083ac1a271880e7418b11198188fb6e9d8dd7dfdb20c812e3be7e44b7",
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(probe)).ToLowerInvariant());
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(probe.AsSpan(workbookEntryOffset + 124, 4)));
+        var (adapter, _) = CreateAdapter();
+        var gateway = new CountingEgressGateway(_ => Task.FromResult(new IssuerEgressResponse(200, probe, "application/xls")));
+
+        var exception = await Assert.ThrowsAsync<AdapterException>(() => adapter.RetrieveAndNormalizeAsync(HsbcHoldingsAdapter.VerificationIsin, gateway));
+
+        Assert.Equal("invalid-format", exception.ErrorCode);
+        Assert.Contains("high 32-bit word", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, gateway.CallCount);
     }
 
@@ -491,6 +729,33 @@ public sealed class HsbcHoldingsAdapterTests
         Assert.Equal("invalid-format", exception.ErrorCode);
         Assert.Contains("nested OLE compound document", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, gateway.CallCount);
+    }
+
+    private static int FindFirstBoundSheetVisibilityOffset(byte[] probe)
+        => FindFirstBoundSheetRecordOffset(probe) + 4 + 4; // record header + lbPlyPos, then the visibility byte
+
+    private static int FindFirstBoundSheetRecordOffset(byte[] probe)
+    {
+        var position = FindRegularWorkbookStreamOffset(probe);
+        while (position + 4 <= probe.Length)
+        {
+            var opcode = BinaryPrimitives.ReadUInt16LittleEndian(probe.AsSpan(position, 2));
+            var length = BinaryPrimitives.ReadUInt16LittleEndian(probe.AsSpan(position + 2, 2));
+            if (opcode == 0x0085)
+            {
+                Assert.True(length >= 6, "The fixture BOUNDSHEET record must carry offset, visibility and type bytes.");
+                return position;
+            }
+
+            if (opcode == 0x000A)
+            {
+                break;
+            }
+
+            position += 4 + length;
+        }
+
+        throw new InvalidOperationException("The fixture workbook globals do not contain a BOUNDSHEET record in their contiguous first chain.");
     }
 
     private static int FindRegularWorkbookStreamOffset(byte[] probe)
