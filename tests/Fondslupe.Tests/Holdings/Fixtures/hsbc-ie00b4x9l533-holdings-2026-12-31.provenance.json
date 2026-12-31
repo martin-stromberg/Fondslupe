@@ -1,0 +1,11 @@
+{
+  "sourceUrl": "https://www.assetmanagement.hsbc.co.uk/api/v1/download/document/ie00b4x9l533/gb/en/holdings",
+  "capturedAtUtc": "2026-12-31T13:31:58.722762Z",
+  "fixtureFile": "hsbc-ie00b4x9l533-holdings-2026-12-31.xls",
+  "sha256": "50284e06bd64a9ed14724360a248b37cd598a285786cf608b0eee1bb78cc79dc",
+  "byteCount": 243200,
+  "httpStatus": 200,
+  "contentType": "application/xls",
+  "contentDisposition": "attachment; filename=holdings-gb-en-ie00b4x9l533.xls",
+  "captureNote": "One deliberate live capture outside CI/test execution for the step-6 original fixture. Automated tests use this recorded file and perform no network access."
+}
