@@ -7,7 +7,7 @@ Branch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-ze
 | 1 | Auslieferungs- und Betriebsgrundgerüst mit Health | Keine | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-1-auslieferungs-betriebsgrundgeruest` | Fertig | ungeprüft |
 | 2 | Persistenter Kopfkern und Update-Orchestrierung | 1 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-2-persistenz-update-orchestrierung` | Fertig | ungeprüft |
 | 3 | Einheitliche Client-Sicherheit, CLI-Provisionierung, geschützte Update-API und MCP-Updatezugang | 1, 2 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-3-client-security-cli-update-mcp` | Fertig | ungeprüft |
-| 4 | Snapshot-, Validierungs- und Zustandskern | 1, 2 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-4-snapshot-validierungskern` | In Arbeit | ungeprüft |
+| 4 | Snapshot-, Validierungs- und Zustandskern | 1, 2 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-4-snapshot-validierungskern` | Fertig | ungeprüft |
 | 5 | ISIN-API-Vertrag ohne echte Emittentenabrufe | 1, 2, 3, 4 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-5-isin-api-vertrag` | Offen | ungeprüft |
 | 6 | Adapter-SPI und HSBC-Verifikationsadapter | 4 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-6-adapter-spi-hsbc` | Offen | ungeprüft |
 | 7 | ISIN-API mit Lazy Loading und ehrlichen Zuständen | 3, 4, 5, 6 | `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-zentrie-schritt-7-isin-api-lazy-loading` | Offen | ungeprüft |
