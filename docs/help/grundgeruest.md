@@ -42,6 +42,10 @@ außerprozessualen Watchdog.
 | `Fondslupe:Update:ScheduledTimeUtc` | Täglicher Impuls in UTC (`HH:mm`); leer = Intervallbetrieb | `02:30` |
 | `Fondslupe:Update:CheckIntervalMinutes` | Intervall im Intervallbetrieb | `360` |
 | `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
+| `Fondslupe:SnapshotValidation:FullCoverageMinimumWeightPercent` | untere inklusive Gewichtssummen-Schwelle bei Volldeckung | `98` |
+| `Fondslupe:SnapshotValidation:FullCoverageMaximumWeightPercent` | obere inklusive Gewichtssummen-Schwelle bei Volldeckung | `102` |
+| `Fondslupe:SnapshotValidation:ReferenceDataMaximumAgeDays` | maximal zulässiges Kalenderalter des Emittenten-Stichtags | `10` |
+| `Fondslupe:SnapshotValidation:StaleAfterHours` | Stunden ohne erfolgreiche validierte Erneuerung bis `stale` | `72` |
 | `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter | `600` |
 
 Die Update-Steuerung ist in diesem Stand bewusst nicht als ungeschützter HTTP-Endpunkt
@@ -57,6 +61,10 @@ Betreiberentscheidung, siehe [../installation/installation.md](../installation/i
 
 **Secrets:** Diese Anwendungsstufe benötigt keine Secrets. Ein fehlendes Secret in einer
 nicht benötigten Konfiguration verhindert den Start nicht — das ist absichtlich so.
+
+Der interne append-only-Snapshot-, Validierungs- und Zustandskern ist in
+[snapshot-validierungskern.md](snapshot-validierungskern.md) beschrieben. Er besitzt in
+diesem Stand noch keine öffentliche ISIN-Abfrage und keine Emittentenanbindung.
 
 ## Fehlerbilder
 

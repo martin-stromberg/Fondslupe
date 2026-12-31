@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Fondslupe.Web.Components;
+using Fondslupe.Web.Holdings;
 using Fondslupe.Web.Infrastructure;
 using Fondslupe.Web.Security;
 using Fondslupe.Web.Updating;
@@ -33,6 +34,8 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddSingleton<DatabaseInitializer>();
+builder.Services.AddSingleton(SnapshotValidationOptions.Load(builder.Configuration));
+builder.Services.AddSingleton<HoldingsSnapshotService>();
 builder.Services.AddSingleton<ClientSecurityStore>();
 builder.Services.AddSingleton<DatabaseBackupService>();
 builder.Services.AddSingleton<UpdateHistoryStore>();

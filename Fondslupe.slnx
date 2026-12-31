@@ -5,5 +5,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Fondslupe.Tests/Fondslupe.Tests.csproj" />
     <Project Path="tests/Fondslupe.UpdateLockProbe/Fondslupe.UpdateLockProbe.csproj" />
+    <Project Path="tests/Fondslupe.SnapshotCrashProbe/Fondslupe.SnapshotCrashProbe.csproj" />
   </Folder>
 </Solution>

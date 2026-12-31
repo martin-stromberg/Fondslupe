@@ -181,6 +181,20 @@ public sealed class FrameworkLogSecretHygieneTests
 
 
     [Fact]
+    public void UppercasePrefixVariant_IsConservativelyMasked()
+    {
+        using var host = UpdateApiTestHost.Create();
+        var logger = host.Factory.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Fondslupe.Tests.UppercaseTokenProbe");
+        var uppercasePrefixVariant = "FLUP_" + new string('A', 43);
+
+        logger.LogInformation("uppercase token-shaped prefix {Token}", uppercasePrefixVariant);
+
+        var logs = host.Logs.Snapshot();
+        Assert.DoesNotContain(logs, entry => entry.Contains(uppercasePrefixVariant, StringComparison.Ordinal));
+        Assert.Contains(logs, entry => entry.Contains("uppercase token-shaped prefix flup_***", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ActivityTagsAndBaggage_AreSanitized_WhenActivityTrackingIncludesThem()
     {
         using var host = UpdateApiTestHost.Create(configureAdditionalServices: services =>
