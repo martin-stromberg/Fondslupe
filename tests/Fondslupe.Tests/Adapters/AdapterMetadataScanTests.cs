@@ -504,4 +504,71 @@ public sealed class AdapterMetadataScanTests
             "Fondslupe.Tests.Adapters.SmuggleProbes.GatewayDisposableCastProbe");
         Assert.Contains(violations, violation => violation.Contains("cast to System.IDisposable", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// End-round fail-closed regression: scan resolution must not depend on the harness working
+    /// directory and must never skip unresolvable inheritance edges silently. Scanned beside its
+    /// complete dependency closure, the copied artifact scans exactly like the original — in
+    /// particular the external-base root is recognized through directory-of-assembly resolution.
+    /// </summary>
+    [Fact]
+    public void Scan_ResolvesExternalInheritanceFromScannedAssemblyDirectory()
+    {
+        var isolatedDirectory = CreateIsolatedScanCopy(excludeFileName: null);
+        try
+        {
+            var roots = AdapterMetadataScan.FindAdapterRoots(
+                Path.Combine(isolatedDirectory, "Fondslupe.Tests.dll"),
+                ProductionAdapterNamespace);
+            Assert.Contains("Fondslupe.Web.Adapters.ExternalBaseRootProbe", roots);
+        }
+        finally
+        {
+            Directory.Delete(isolatedDirectory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Fail-closed regression: the same copy without the external SPI-base fixture leaves the
+    /// inheritance chain of ExternalBaseRootProbe unresolvable — exactly the independent
+    /// end-round harness situation. The scan must stop with a clear error naming the
+    /// unresolvable reference — a silently truncated chain used to make external adapter bases
+    /// invisible depending on the harness working directory.
+    /// </summary>
+    [Fact]
+    public void Scan_FailsClosedWithClearErrorWhenInheritanceDependencyIsUnresolvable()
+    {
+        var isolatedDirectory = CreateIsolatedScanCopy(excludeFileName: "Fondslupe.ExternalSpiBaseFixture.dll");
+        try
+        {
+            var exception = Assert.Throws<AdapterMetadataScan.AdapterScanResolutionException>(
+                () => AdapterMetadataScan.FindAdapterRoots(
+                    Path.Combine(isolatedDirectory, "Fondslupe.Tests.dll"),
+                    ProductionAdapterNamespace));
+            Assert.Contains("Fail-closed scan error", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("ExternalSpiBaseFixture", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(isolatedDirectory, recursive: true);
+        }
+    }
+
+    private static string CreateIsolatedScanCopy(string? excludeFileName)
+    {
+        var isolatedDirectory = Path.Combine(Path.GetTempPath(), "fondslupe-scan-isolated-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(isolatedDirectory);
+        foreach (var sourcePath in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
+        {
+            var fileName = Path.GetFileName(sourcePath);
+            if (string.Equals(fileName, excludeFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            File.Copy(sourcePath, Path.Combine(isolatedDirectory, fileName));
+        }
+
+        return isolatedDirectory;
+    }
 }

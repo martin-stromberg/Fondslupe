@@ -49,12 +49,27 @@ public sealed class HttpIssuerEgressGateway : IIssuerEgressGateway, IDisposable
             throw new IssuerEgressException("egress-policy-violation", "Issuer egress URLs must not carry user information.");
         }
 
-        // Deliberately no async/await implementation: the compiler must not lower the network
-        // implementation into nested state-machine types. The architecture scan can therefore
-        // scan every nested type in the assembly without inheriting any network permission -
-        // a forged nested type carrying its own client is always visible. Issuer retrieval is
-        // a low-frequency, serialized batch operation, so the synchronous network primitive is
-        // a deliberate least-surface trade-off rather than a scalability bottleneck.
+        // Decision record (Schritt-6 end round, owner-confirmed 2026-01): deliberately no
+        // async/await implementation. Two options were weighed:
+        // (a) async/await: would lower the network implementation into compiler-generated nested
+        //     state-machine types. Those types are scanned, but they can only pass by INHERITING
+        //     the gateway's network sanction through the unspeakable-name compiler-lowering
+        //     mechanism — the exact trust transfer whose hand-written-forgery hardening cost
+        //     correction rounds 5-7. Reopening it for the single most security-critical class
+        //     buys scalability this design never uses.
+        // (b) synchronous Send (chosen): thread occupation is bounded by design — issuer
+        //     retrieval is serialized process-wide through this very semaphore, so at most ONE
+        //     network request is ever in flight, lasting at most the 60-second timeout with
+        //     cancellation checked before every 80 KiB read block. Concurrent callers queue at
+        //     the semaphore; issuer retrieval is a low-frequency operation (single-ISIN lazy
+        //     retrieval and batch refresh, no mass parallel queries per AK 6.4), so realistically
+        //     zero to two threads are ever blocked, and never unboundedly: the threadpool grows
+        //     to absorb the rare overlap. There is no sync-over-async deadlock surface because
+        //     the implementation is genuinely synchronous end to end — no .Result or
+        //     GetAwaiter().GetResult() over async machinery anywhere in the chain.
+        // The residual blocking cost is therefore a documented, bounded operating decision,
+        // while the async alternative would permanently widen the scan trust surface of the
+        // one type whose minimal surface is the core evidence of AK 6.7.
         _serialization.Wait(cancellationToken);
         try
         {

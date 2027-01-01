@@ -17,6 +17,23 @@ namespace Fondslupe.Tests.Adapters;
 /// </summary>
 internal static class AdapterMetadataScan
 {
+    /// <summary>
+    /// Fail-closed scan error: an inheritance-chain reference of the scanned artifact could not
+    /// be resolved to its defining assembly. The scan can neither prove nor exclude SPI
+    /// implementation through that chain, so an unresolvable reference is a scan ERROR with a
+    /// clear message — never a silently skipped edge (independent end-round finding: resolution
+    /// used to depend on the harness working directory and fail silently). Resolution is
+    /// deliberate and hermetic: framework references resolve from the running runtime's shared
+    /// frameworks, everything else must sit beside the scanned assembly.
+    /// </summary>
+    public sealed class AdapterScanResolutionException : InvalidOperationException
+    {
+        public AdapterScanResolutionException(string message, Exception? innerException = null)
+            : base(message, innerException)
+        {
+        }
+    }
+
     private const string ProductionGatewayType = "Fondslupe.Web.Adapters.HttpIssuerEgressGateway";
     private const string ProductionGatewayProxyType = "Fondslupe.Web.Adapters.IssuerEgressGatewayProxy";
 
@@ -261,7 +278,8 @@ internal static class AdapterMetadataScan
         string adapterNamespacePrefix,
         params string[] sanctionedTypeFullNames)
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var scanTarget = ReadAssemblyHermetically(assemblyPath);
+        var assembly = scanTarget.Assembly;
         var violations = new SortedSet<string>(StringComparer.Ordinal);
         var adapterSpiName = adapterNamespacePrefix + ".IIssuerHoldingsAdapter";
         var ownTypes = EnumerateAllTypes(assembly.MainModule.Types).ToDictionary(type => type.FullName, StringComparer.Ordinal);
@@ -303,7 +321,8 @@ internal static class AdapterMetadataScan
         string gatewayInterfaceFullName,
         string? scannedTypePrefix = null)
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var scanTarget = ReadAssemblyHermetically(assemblyPath);
+        var assembly = scanTarget.Assembly;
         var violations = new List<string>();
         var gatewayImplementations = new List<string>();
 
@@ -350,7 +369,8 @@ internal static class AdapterMetadataScan
     /// <summary>Detects whether one compiled probe type and its transitive own-assembly hull violate the strict adapter boundary.</summary>
     public static IReadOnlyList<string> ScanSingleType(string assemblyPath, string typeFullName, params string[] sanctionedTypeFullNames)
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var scanTarget = ReadAssemblyHermetically(assemblyPath);
+        var assembly = scanTarget.Assembly;
         var type = EnumerateAllTypes(assembly.MainModule.Types).FirstOrDefault(candidate => candidate.FullName == typeFullName);
         Assert.NotNull(type);
         return BuildTransitiveHull(assembly.MainModule, new[] { type })
@@ -368,7 +388,8 @@ internal static class AdapterMetadataScan
     /// </summary>
     public static IReadOnlyList<string> FindAdapterRoots(string assemblyPath, string adapterNamespacePrefix)
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var scanTarget = ReadAssemblyHermetically(assemblyPath);
+        var assembly = scanTarget.Assembly;
         var adapterSpiName = adapterNamespacePrefix + ".IIssuerHoldingsAdapter";
         var ownTypes = EnumerateAllTypes(assembly.MainModule.Types).ToDictionary(type => type.FullName, StringComparer.Ordinal);
         return SelectAdapterRoots(ownTypes.Values, adapterSpiName, assembly.MainModule, ownTypes)
@@ -380,7 +401,8 @@ internal static class AdapterMetadataScan
     /// <summary>Inventories the distinct external type references of the production adapter hull.</summary>
     public static IReadOnlyList<string> InventoryAdapterExternalTypes(string assemblyPath, string adapterNamespacePrefix)
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var scanTarget = ReadAssemblyHermetically(assemblyPath);
+        var assembly = scanTarget.Assembly;
         var adapterSpiName = adapterNamespacePrefix + ".IIssuerHoldingsAdapter";
         var ownTypes = EnumerateAllTypes(assembly.MainModule.Types).ToDictionary(type => type.FullName, StringComparer.Ordinal);
         var roots = SelectAdapterRoots(ownTypes.Values, adapterSpiName, assembly.MainModule, ownTypes);
@@ -411,7 +433,8 @@ internal static class AdapterMetadataScan
     /// <summary>Inventories the distinct external type references of one probe type's transitive hull.</summary>
     public static IReadOnlyList<string> InventorySingleTypeExternalTypes(string assemblyPath, string typeFullName)
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+        using var scanTarget = ReadAssemblyHermetically(assemblyPath);
+        var assembly = scanTarget.Assembly;
         var type = EnumerateAllTypes(assembly.MainModule.Types).First(candidate => candidate.FullName == typeFullName);
         return InventoryExternalTypes(assembly.MainModule, BuildTransitiveHull(assembly.MainModule, new[] { type }));
     }
@@ -495,18 +518,168 @@ internal static class AdapterMetadataScan
             return ownType;
         }
 
-        if (reference is GenericParameter)
+        if (reference is GenericParameter || reference.GetElementType() is GenericParameter)
         {
             return null;
         }
 
+        // Fail-closed resolution: an inheritance-chain reference that cannot be resolved means
+        // the scan cannot decide whether a concrete type implements the adapter SPI through that
+        // chain. Silently dropping the edge used to make external adapter bases invisible whenever
+        // the harness working directory happened to differ from the artifact directory (independent
+        // end-round finding). The scan must therefore STOP with a clear error — never scan on with
+        // a silently truncated chain. Legitimate framework references resolve through the shared
+        // frameworks of the running runtime (see ReadAssemblyHermetically); legitimate third-party
+        // and own dependencies resolve because they ship beside the scanned assembly. Anything
+        // still unresolvable after that is a broken or incomplete scan target, not a clean scan.
+        TypeDefinition? resolved;
         try
         {
-            return reference.GetElementType().Resolve();
+            resolved = reference.GetElementType().Resolve();
         }
-        catch (AssemblyResolutionException)
+        catch (AssemblyResolutionException exception)
         {
-            return null;
+            throw new AdapterScanResolutionException(
+                $"Fail-closed scan error: the inheritance-chain reference '{reference.GetElementType().FullName}' "
+                + $"(scope '{reference.GetElementType().Scope}') could not be resolved to its defining assembly. "
+                + "The scan cannot prove or exclude adapter-SPI implementation through this chain; "
+                + "the dependency must sit beside the scanned assembly or in the runtime's shared frameworks.",
+                exception);
+        }
+
+        return resolved ?? throw new AdapterScanResolutionException(
+            $"Fail-closed scan error: the inheritance-chain reference '{reference.GetElementType().FullName}' "
+            + $"(scope '{reference.GetElementType().Scope}') resolved to no type definition. "
+            + "The scan cannot prove or exclude adapter-SPI implementation through this chain.");
+    }
+
+    /// <summary>
+    /// Reads the scan target with a deliberate, hermetic resolution context: the scanned assembly's
+    /// own directory plus the shared-framework directories of the running runtime (the scan target
+    /// is framework-dependent, so framework references legitimately live there). Crucially the
+    /// working directory of whatever harness executes the scan is NOT a resolution input — the same
+    /// artifact must scan identically from every working directory.
+    /// </summary>
+    private static HermeticScanTarget ReadAssemblyHermetically(string assemblyPath)
+    {
+        var searchDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddSearchDirectory(string? directory)
+        {
+            if (!string.IsNullOrEmpty(directory))
+            {
+                searchDirectories.Add(directory);
+            }
+        }
+
+        AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(assemblyPath)));
+        // The trusted-platform-assembly list is the exact inventory of the shared frameworks, but
+        // it also contains the executing harness's OWN application directory. That directory must
+        // be excluded: resolution of the scan target's own/third-party dependencies from the
+        // harness directory would reintroduce exactly the environment-dependent non-hermetic
+        // behavior this design removes (a stripped copy of the scan target must fail closed).
+        static string NormalizeDirectory(string directory)
+            => Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var harnessDirectory = NormalizeDirectory(AppContext.BaseDirectory);
+        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedPlatformAssemblies)
+        {
+            foreach (var frameworkAssemblyPath in trustedPlatformAssemblies.Split(Path.PathSeparator))
+            {
+                var directory = Path.GetDirectoryName(frameworkAssemblyPath);
+                if (!string.IsNullOrEmpty(directory)
+                    && !string.Equals(NormalizeDirectory(directory), harnessDirectory, StringComparison.OrdinalIgnoreCase))
+                {
+                    AddSearchDirectory(directory);
+                }
+            }
+        }
+
+        // A fully custom resolver is required: Mono.Cecil's stock BaseAssemblyResolver falls back
+        // to the executing harness's complete trusted-platform-assembly list — including every
+        // harness application assembly — and to the process working directory. Both channels made
+        // resolution depend on the harness instead of the scanned artifact (the independent
+        // end-round harness demonstrated exactly that). This resolver knows only the explicitly
+        // computed search directories: the scan target's own directory and the shared frameworks.
+        var resolver = new HermeticAssemblyResolver(searchDirectories);
+        return new HermeticScanTarget(
+            AssemblyDefinition.ReadAssembly(assemblyPath, new ReaderParameters { AssemblyResolver = resolver }),
+            resolver);
+    }
+
+    /// <summary>
+    /// Hermetic resolver over an explicit directory inventory and nothing else: no working
+    /// directory, no trusted-platform-assembly fallback, no GAC. A reference absent from the
+    /// inventory is unresolvable — and therefore a fail-closed scan error at the scan layer.
+    /// </summary>
+    private sealed class HermeticAssemblyResolver : IAssemblyResolver
+    {
+        private readonly Dictionary<string, AssemblyDefinition> _cache = new(StringComparer.Ordinal);
+        private readonly string[] _searchDirectories;
+
+        internal HermeticAssemblyResolver(IEnumerable<string> searchDirectories)
+        {
+            _searchDirectories = searchDirectories.ToArray();
+        }
+
+        public AssemblyDefinition Resolve(AssemblyNameReference name)
+            => Resolve(name, new ReaderParameters());
+
+        public AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            if (_cache.TryGetValue(name.FullName, out var cached))
+            {
+                return cached;
+            }
+
+            parameters.AssemblyResolver ??= this;
+            foreach (var directory in _searchDirectories)
+            {
+                var candidate = Path.Combine(directory, name.Name + ".dll");
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                var assembly = ModuleDefinition.ReadModule(candidate, parameters).Assembly;
+                _cache[name.FullName] = assembly;
+                return assembly;
+            }
+
+            throw new AssemblyResolutionException(name);
+        }
+
+        public void Dispose()
+        {
+            foreach (var assembly in _cache.Values)
+            {
+                assembly.Dispose();
+            }
+
+            _cache.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Lifetime bundle of one scan target and its resolver: the resolver caches every dependency
+    /// assembly it resolved, and those cached reads hold the underlying files open. Disposing both
+    /// together keeps repeated scans free of file locks.
+    /// </summary>
+    private sealed class HermeticScanTarget : IDisposable
+    {
+        internal HermeticScanTarget(AssemblyDefinition assembly, IAssemblyResolver resolver)
+        {
+            Assembly = assembly;
+            _resolver = resolver;
+        }
+
+        internal AssemblyDefinition Assembly { get; }
+
+        private readonly IAssemblyResolver _resolver;
+
+        public void Dispose()
+        {
+            Assembly.Dispose();
+            _resolver.Dispose();
         }
     }
 
