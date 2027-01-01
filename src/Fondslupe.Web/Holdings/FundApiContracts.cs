@@ -1,8 +1,8 @@
 namespace Fondslupe.Web.Holdings;
 
-/// <summary>Machine-readable retrieval disclosure of the contract-only milestone.</summary>
-/// <param name="IssuerRequestTriggered">Whether this service triggered issuer egress. Always false in step 5.</param>
-/// <param name="BackgroundJobQueued">Whether this service queued background work. Always false in step 5.</param>
+/// <summary>Machine-readable disclosure of lazy retrieval processing.</summary>
+/// <param name="IssuerRequestTriggered">Whether durable initial-retrieval execution has been triggered for this ISIN. A queued job has not yet reached issuer execution.</param>
+/// <param name="BackgroundJobQueued">Whether a durable background job is currently queued or actively running.</param>
 /// <param name="Mode">Stable processing mode of this API version.</param>
 /// <param name="Message">Consumer-readable explanation without operational secrets.</param>
 public sealed record FundRetrievalDisclosure(
@@ -11,15 +11,53 @@ public sealed record FundRetrievalDisclosure(
     string Mode,
     string Message)
 {
-    /// <summary>Creates the truthful disclosure of the contract-only milestone.</summary>
-    public static FundRetrievalDisclosure ContractMilestoneDisabled() => new(
-        false,
-        false,
-        "disabled-no-retrieval-pipeline",
-        "The ISIN is registered, but this contract milestone does not trigger issuer retrieval or background work.");
+    /// <summary>Creates the truthful disclosure for the active lazy-loading pipeline.</summary>
+    public static FundRetrievalDisclosure LazyInitialRetrieval(FundInitialRetrievalJob? job)
+    {
+        if (job is null)
+        {
+            return new FundRetrievalDisclosure(
+                false,
+                false,
+                "lazy-initial-retrieval",
+                "No initial-retrieval job exists for the current persistent fund state.");
+        }
+
+        var active = job.State is InitialRetrievalJobState.Queued or InitialRetrievalJobState.Running;
+        var executionTriggered = job.State is InitialRetrievalJobState.Running or InitialRetrievalJobState.Succeeded or InitialRetrievalJobState.Failed;
+        var message = job.State switch
+        {
+            InitialRetrievalJobState.Queued => "A durable initial-retrieval job is queued; the HTTP request did not wait for issuer retrieval.",
+            InitialRetrievalJobState.Running => "The durable initial-retrieval job is actively executing; the HTTP request did not wait for completion.",
+            InitialRetrievalJobState.Succeeded => "The durable initial-retrieval job completed; snapshot facts decide the API state.",
+            InitialRetrievalJobState.Failed => "The durable initial-retrieval job failed controlled and is not silently retried.",
+            InitialRetrievalJobState.Unsupported => "Issuer recognition completed without a supporting adapter; no issuer retrieval is possible.",
+            _ => "The durable initial-retrieval job state is unknown.",
+        };
+        return new FundRetrievalDisclosure(executionTriggered, active, "lazy-initial-retrieval", message);
+    }
 }
 
-/// <summary>Public metadata of one persisted valid snapshot. Values are copied from storage and never synthesized.</summary>
+/// <summary>Validation metrics copied from the accepted validation event of a snapshot.</summary>
+/// <param name="CoverageKind">Coverage kind evaluated by validation.</param>
+/// <param name="CoverageProfile">Coverage profile evaluated by validation.</param>
+/// <param name="PositionCount">Number of positions evaluated by validation.</param>
+/// <param name="WeightSumPercent">Total weight sum in percent evaluated by validation.</param>
+/// <param name="ReferenceDateAgeDays">Calendar age of the issuer reference date at validation time.</param>
+/// <param name="BaselineSnapshotId">Snapshot baseline of the row-count rule, when one existed.</param>
+/// <param name="BaselinePositionCount">Position count of that baseline, when one existed.</param>
+/// <param name="RowCountDeviationPercent">Row-count deviation evaluated by validation, when a baseline existed.</param>
+public sealed record FundValidationMetricsResponse(
+    string CoverageKind,
+    string CoverageProfile,
+    int PositionCount,
+    decimal WeightSumPercent,
+    int ReferenceDateAgeDays,
+    long? BaselineSnapshotId,
+    int? BaselinePositionCount,
+    decimal? RowCountDeviationPercent);
+
+/// <summary>Public metadata of one persisted valid snapshot. Values are copied from storage and validation events, never synthesized.</summary>
 /// <param name="SnapshotId">Persistent snapshot identity.</param>
 /// <param name="IssuerReferenceDate">Issuer-supplied reference date.</param>
 /// <param name="RetrievedAtUtc">Original retrieval timestamp.</param>
@@ -30,6 +68,7 @@ public sealed record FundRetrievalDisclosure(
 /// <param name="CoverageProfile">Canonical coverage profile.</param>
 /// <param name="ContentHash">Canonical content hash of the validated import.</param>
 /// <param name="PositionCount">Number of positions in the snapshot.</param>
+/// <param name="ValidationMetrics">Metrics of the accepted validation event that admitted this snapshot.</param>
 public sealed record FundSnapshotMetadataResponse(
     long SnapshotId,
     DateOnly IssuerReferenceDate,
@@ -40,7 +79,8 @@ public sealed record FundSnapshotMetadataResponse(
     string CoverageKind,
     string CoverageProfile,
     string ContentHash,
-    int PositionCount);
+    int PositionCount,
+    FundValidationMetricsResponse ValidationMetrics);
 
 /// <summary>One position of a persisted holdings snapshot. Optional source fields remain null when not delivered.</summary>
 /// <param name="PositionIndex">Stable source order.</param>
@@ -65,7 +105,7 @@ public sealed record FundHoldingPositionResponse(
 
 /// <summary>Status response of the machine-facing fund contract.</summary>
 /// <param name="Isin">Canonical uppercase ISIN.</param>
-/// <param name="State">Machine-readable state such as pending, available, stale or unsupported.</param>
+/// <param name="State">Machine-readable state such as pending, in-progress, available, failed, stale or unsupported.</param>
 /// <param name="ReasonCode">Stable machine-readable reason for the current contract interpretation.</param>
 /// <param name="Message">Consumer-readable explanation.</param>
 /// <param name="Registered">Whether the ISIN is registered as desired.</param>
@@ -73,6 +113,10 @@ public sealed record FundHoldingPositionResponse(
 /// <param name="Retrieval">Truthful disclosure of retrieval/background behavior.</param>
 /// <param name="HoldingsAvailable">Whether a valid persisted holdings snapshot exists. This is independent of the lifecycle state.</param>
 /// <param name="LatestSnapshot">Metadata of the latest valid persisted snapshot, or null when none exists.</param>
+/// <param name="IssuerKey">Persistent issuer key when recognition/import attached one; otherwise null.</param>
+/// <param name="IssuerDisplayName">Persistent issuer display name when attached; otherwise null.</param>
+/// <param name="LastSuccessfulRetrievalAtUtc">Newest accepted validation/retrieval completion time when one exists.</param>
+/// <param name="ValidationMetrics">Validation metrics of the latest valid snapshot, or null when no valid snapshot exists.</param>
 public sealed record FundStatusResponse(
     string Isin,
     string State,
@@ -82,11 +126,15 @@ public sealed record FundStatusResponse(
     DateTimeOffset EvaluatedAtUtc,
     FundRetrievalDisclosure Retrieval,
     bool HoldingsAvailable,
-    FundSnapshotMetadataResponse? LatestSnapshot);
+    FundSnapshotMetadataResponse? LatestSnapshot,
+    string? IssuerKey,
+    string? IssuerDisplayName,
+    DateTimeOffset? LastSuccessfulRetrievalAtUtc,
+    FundValidationMetricsResponse? ValidationMetrics);
 
 /// <summary>Holdings response of the machine-facing fund contract.</summary>
 /// <param name="Isin">Canonical uppercase ISIN.</param>
-/// <param name="State">Machine-readable state such as pending, available, stale or unsupported.</param>
+/// <param name="State">Machine-readable state such as pending, in-progress, available, failed, stale or unsupported.</param>
 /// <param name="ReasonCode">Stable machine-readable reason for the current contract interpretation.</param>
 /// <param name="Message">Consumer-readable explanation.</param>
 /// <param name="Registered">Whether the ISIN is registered as desired.</param>
@@ -95,6 +143,10 @@ public sealed record FundStatusResponse(
 /// <param name="HoldingsAvailable">Whether a valid persisted holdings snapshot exists. This is independent of the lifecycle state.</param>
 /// <param name="Snapshot">Metadata of the latest valid persisted snapshot, or null when none exists.</param>
 /// <param name="Positions">Persisted positions when a valid snapshot exists; null when no holdings data exists. Null never means an empty portfolio.</param>
+/// <param name="IssuerKey">Persistent issuer key when recognition/import attached one; otherwise null.</param>
+/// <param name="IssuerDisplayName">Persistent issuer display name when attached; otherwise null.</param>
+/// <param name="LastSuccessfulRetrievalAtUtc">Newest accepted validation/retrieval completion time when one exists.</param>
+/// <param name="ValidationMetrics">Validation metrics of the latest valid snapshot, or null when no valid snapshot exists.</param>
 public sealed record FundHoldingsResponse(
     string Isin,
     string State,
@@ -105,4 +157,8 @@ public sealed record FundHoldingsResponse(
     FundRetrievalDisclosure Retrieval,
     bool HoldingsAvailable,
     FundSnapshotMetadataResponse? Snapshot,
-    IReadOnlyList<FundHoldingPositionResponse>? Positions);
+    IReadOnlyList<FundHoldingPositionResponse>? Positions,
+    string? IssuerKey,
+    string? IssuerDisplayName,
+    DateTimeOffset? LastSuccessfulRetrievalAtUtc,
+    FundValidationMetricsResponse? ValidationMetrics);

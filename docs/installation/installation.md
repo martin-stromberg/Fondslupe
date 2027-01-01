@@ -281,12 +281,14 @@ sind im Code oder in diesem Repository fest einprogrammiert.
 | `Fondslupe:SnapshotValidation:FullCoverageMaximumWeightPercent` | obere inklusive Gewichtssummen-Schwelle für validierte Volldeckung | `102` |
 | `Fondslupe:SnapshotValidation:ReferenceDataMaximumAgeDays` | maximales Kalenderalter des Emittenten-Stichtags bei der Snapshot-Validierung | `10` |
 | `Fondslupe:SnapshotValidation:StaleAfterHours` | Stunden ohne erfolgreichen validierten Erneuerungslauf bis zum Zustand `stale` | `72` |
+| `Fondslupe:InitialRetrieval:Enabled` | aktiviert die serielle Ausführung deduplizierter initialer Emittentenabrufe; `false` ist eine bewusste Betriebspause und lässt durable Jobs eingereiht | `true` |
 | `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter; bewusst oberhalb des begrenzten Health-/Backend-Wartefensters mit Reserve für den rollbacksicheren Austausch | `600` |
 
-Die Snapshot-Validierungsschwellen gehören zum internen Kern ab Schritt 4. Sie verändern
-kein öffentliches Abfrageverhalten in diesem Milestone, weil noch keine ISIN-API und keine
-Emittentenanbindung existieren; sie müssen dennoch betrieblich konsistent konfiguriert
-sein, damit spätere Adapter denselben validierten Datenkern nutzen.
+Die Snapshot-Validierungsschwellen steuern die Pflichtvalidierung jedes Emittentenimports.
+`Fondslupe:InitialRetrieval:Enabled` sollte im Normalbetrieb aktiviert bleiben. Eine Deaktivierung
+löscht keine durable Aufträge und erzeugt keine Holdingsdaten; sie pausiert ausschließlich die
+Emittentenausführung. Lokale Recovery und Upgrade-Backfill bleiben als durable Wahrheit aktiv, sodass
+angefragte oder vorregistrierte ISIN ehrlich in `pending` eingereiht bleiben können.
 
 Die Release-Quelle ist bewusst nicht frei umschaltbar: Sie ist auf die GitHub-Releases des
 kanonischen Fondslupe-Repositorys festgelegt; abweichende Owner-/Repository-Werte werden

@@ -13,18 +13,19 @@ Branch: `task/issue-1-9f45b55730a14452b5d083a4ddf2465e-konzept-fondslupe-isin-ze
 | [x] | 5a | Offene Punkte/Scope-Ausschlüsse dokumentieren | `plan.md` |
 | [x] | 5b | Plan gegen Anforderung und Testbedarf prüfen | `plan-check.md` |
 | [x] | 5c | Planungscommit | – |
-| [ ] | 6 | Implementierung der durable deduplizierten Lazy-Pipeline | Codeänderungen |
-| [ ] | 7 | Plan-Review / eigenes Endreview | `review.md` |
-| [ ] | 8 | Usability-/Konsumentenreview | `review-usability.md` |
-| [ ] | 9 | Code-Review mit Integritätsrandfällen | `review-code.md` |
-| [ ] | 9b | Lizenzprüfung der Abhängigkeiten | `license-check.md` |
-| [ ] | 10 | Tests ausführen inklusive Coverage und Release-/npm-Prüfung | `test-results.md` |
-| [ ] | – | Iteration oder Abschluss entscheiden | – |
-| [ ] | 12 | Dokumentation erstellen/aktualisieren | `docs/help/isin-api-vertrag.md` |
-| [ ] | 12c | Release Notes aktualisieren | `docs/RELEASE_NOTES.md` |
-| [ ] | – | Abschließendes Code-Review einschließlich Strukturprüfung des endgültigen Diffs | `review-code.md` |
-| [ ] | – | Feature-Verzeichnis projektspezifisch zur Übergabe behalten (keine Löschung) | – |
-| [ ] | – | Implementierungscommit durchführen, pushen und Draft-PR überwachen | Pull Request |
+| [x] | 6 | Implementierung der durable deduplizierten Lazy-Pipeline | Codeänderungen |
+| [x] | 7 | Plan-Review / eigenes Endreview | `review.md` |
+| [x] | 8 | Usability-/Konsumentenreview | `review-usability.md` |
+| [x] | 9 | Code-Review mit Integritätsrandfällen | `review-code.md` |
+| [x] | 9b | Lizenzprüfung der Abhängigkeiten | `license-check.md` |
+| [x] | 10 | Tests ausführen inklusive Coverage und Release-/npm-Prüfung | `test-results.md` |
+| [x] | – | Iteration oder Abschluss entscheiden: Abschluss ohne bekannten Iterationsbedarf | – |
+| [x] | 12 | Dokumentation erstellen/aktualisieren | `docs/help/isin-api-vertrag.md` |
+| [x] | 12b | README aktualisieren | `README.md` |
+| [x] | 12c | Release Notes aktualisieren | `docs/RELEASE_NOTES.md` |
+| [x] | – | Abschließendes Code-Review einschließlich Strukturprüfung des endgültigen Diffs | `review-code.md` |
+| [x] | – | Feature-Verzeichnis projektspezifisch zur Übergabe behalten (keine Löschung) | – |
+| [x] | – | Implementierungscommit durchführen, pushen und Draft-PR überwachen | PR #12 |
 
 Hinweis: Dieser Lauf erzeugt bewusst keine Abnahmeberichte. Die unabhängige Abnahme beauftragt der
 Projekt-Orchestrator nach Übergabe separat.

@@ -11,7 +11,7 @@
 | 7.5 | Bestehende einheitliche Client-Scope-Prüfung bleibt vor Registrierung und Jobauslösung. | `DataReadScope_IsRequiredAndRevocationIsAuditedUniformly` plus bestehende Sicherheitstests |
 | 7.6 | Startup-Recovery, Shutdown-Requeue, Backfill und Crash-Fenster-Behandlung sind eigene Arbeitspakete. | `RestartWithQueuedInitialJob_ReexecutesSameDurableJobAndReachesAvailable`, `ProcessKillDuringIssuerRetrieval_RecoversSameDurableJobWithoutDuplicateOrMassRetrieval`, `ExistingSnapshotAtRestart_ClosesQueuedJobWithoutSecondIssuerRequest` |
 | 7.7 | Nicht lokal ersetzbar; externe Testinstanzprüfung wird registriert statt behauptet. | `pending-verification.md`; lokale Golden-Fixture-Kette nur als technischer Vorabnachweis |
-| 7.8 | Upgrade-Backfill beim ersten Start und idempotente Lazy-Nachplanung spätestens bei Anfrage. | `UpgradeBackfill_PreregisteredIsinGetsExactlyOneJobAndLazyQueryDuringBackfillDoesNotDuplicateIt`, `ProcessKillImmediatelyAfterCommittedLegacyRegistration_PreservesRegistrationAndNextLazyRequestCreatesOneJob` |
+| 7.8 | Upgrade-Backfill beim ersten Start und idempotente Lazy-Nachplanung spätestens bei Anfrage. | `UpgradeBackfill_PreregisteredIsinGetsExactlyOneJobAndLazyQueryDuringBackfillDoesNotDuplicateIt` inklusive unsupported-Ausschluss, `ProcessKillImmediatelyAfterCommittedLegacyRegistration_PreservesRegistrationAndNextLazyRequestCreatesOneJob` |
 
 ## Betriebsnachweise im Plan
 

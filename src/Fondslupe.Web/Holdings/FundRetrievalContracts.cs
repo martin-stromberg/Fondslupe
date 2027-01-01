@@ -1,24 +1,194 @@
+using System.Threading.Channels;
+using Fondslupe.Web.Adapters;
+
 namespace Fondslupe.Web.Holdings;
 
 /// <summary>
-/// Future trigger boundary for lazy initial retrieval. Step 5 deliberately never invokes it;
-/// later adapter/lazy-loading steps replace the inert implementation with real scheduling.
+/// Trigger boundary for lazy initial retrieval. Implementations persist exactly one deduplicated
+/// job for a normalized ISIN and return the durable scheduling fact without performing issuer
+/// retrieval inline in the HTTP request.
 /// </summary>
 public interface IFundInitialRetrievalScheduler
 {
-    /// <summary>Schedules exactly one initial retrieval for a normalized ISIN in a future implementation.</summary>
+    /// <summary>Schedules or returns the single durable initial-retrieval job for a normalized ISIN.</summary>
     /// <param name="normalizedIsin">The canonical uppercase ISIN.</param>
-    void ScheduleInitialRetrieval(string normalizedIsin);
+    FundInitialRetrievalScheduleResult ScheduleInitialRetrieval(string normalizedIsin);
 }
 
-/// <summary>Inert production implementation for the contract-only milestone.</summary>
-public sealed class DisabledFundInitialRetrievalScheduler : IFundInitialRetrievalScheduler
+/// <summary>
+/// Production lazy-retrieval scheduler. Scheduling is durable-first: the job row exists before the
+/// in-process worker is signalled, therefore a process stop can never leave registration without
+/// recoverable work. The channel is only a wake-up hint; it is never the source of truth.
+/// </summary>
+public sealed class FundInitialRetrievalScheduler : IFundInitialRetrievalScheduler
 {
-    /// <inheritdoc />
-    public void ScheduleInitialRetrieval(string normalizedIsin)
+    private readonly FundInitialRetrievalJobStore _jobs;
+    private readonly Channel<byte> _wakeups = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
     {
-        // Intentionally no operation. Step 5 must not create background work, issuer egress
-        // or the illusion of a retrieval pipeline. The method exists so the later lazy-loading
-        // step has one explicit boundary to implement rather than a parallel architecture.
+        SingleReader = true,
+        SingleWriter = false,
+        FullMode = BoundedChannelFullMode.DropWrite,
+    });
+
+    /// <summary>Initializes the scheduler.</summary>
+    public FundInitialRetrievalScheduler(FundInitialRetrievalJobStore jobs)
+    {
+        _jobs = jobs;
+    }
+
+    /// <inheritdoc />
+    public FundInitialRetrievalScheduleResult ScheduleInitialRetrieval(string normalizedIsin)
+    {
+        var result = _jobs.EnsureJob(normalizedIsin);
+        _wakeups.Writer.TryWrite(0);
+        return result;
+    }
+
+    /// <summary>Waits for one worker wake-up hint and consumes it.</summary>
+    internal async Task WaitForWakeupAsync(CancellationToken cancellationToken)
+    {
+        while (!await _wakeups.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+        }
+
+        while (_wakeups.Reader.TryRead(out _))
+        {
+        }
+    }
+}
+
+/// <summary>
+/// Single serialized background worker for initial retrievals. It recovers interrupted running
+/// jobs at startup, backfills pre-lazy registrations exactly once through the durable unique key,
+/// then executes queued jobs one at a time. The worker never creates additional issuer parallel
+/// work and never retries a terminal failure implicitly.
+/// </summary>
+public sealed class InitialFundRetrievalHostedService : BackgroundService
+{
+    private readonly FundInitialRetrievalJobStore _jobs;
+    private readonly FundInitialRetrievalScheduler _scheduler;
+    private readonly HoldingsSnapshotService _snapshots;
+    private readonly IssuerAdapterRetrievalService _retrieval;
+    private readonly InitialRetrievalOptions _options;
+    private readonly ILogger<InitialFundRetrievalHostedService> _logger;
+
+    /// <summary>Initializes the serialized initial-retrieval worker.</summary>
+    public InitialFundRetrievalHostedService(
+        FundInitialRetrievalJobStore jobs,
+        FundInitialRetrievalScheduler scheduler,
+        HoldingsSnapshotService snapshots,
+        IssuerAdapterRetrievalService retrieval,
+        InitialRetrievalOptions options,
+        ILogger<InitialFundRetrievalHostedService> logger)
+    {
+        _jobs = jobs;
+        _scheduler = scheduler;
+        _snapshots = snapshots;
+        _retrieval = retrieval;
+        _options = options;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        // Recovery/backfill are local database transitions and deliberately run even when execution
+        // is paused: a newly serving host must neither report a stale durable running row as if the
+        // crashed worker were still executing nor hide the durable upgrade backlog. The disabled
+        // option only pauses issuer execution below; it never deletes or falsifies queue facts.
+        var recovered = _jobs.RecoverInterruptedJobs();
+        var backfilled = _jobs.EnqueueMissingJobsForRegisteredFunds();
+        if (recovered > 0 || backfilled > 0)
+        {
+            _logger.LogInformation(
+                "Initial fund retrieval startup recovered {RecoveredJobs} interrupted jobs and backfilled {BackfilledJobs} pre-existing registrations.",
+                recovered,
+                backfilled);
+        }
+
+        if (!_options.Enabled)
+        {
+            _logger.LogInformation("Initial fund retrieval execution is disabled by configuration; durable jobs remain queued.");
+            return;
+        }
+
+        // BackgroundService.StartAsync observes the ExecuteAsync task. Without this first
+        // asynchronous yield, a restart with queued/backfilled jobs could run the synchronous
+        // bounded gateway work inside application startup and block the host before it begins
+        // serving requests. Yielding once moves retrieval onto the worker continuation while
+        // the durable database state remains the only source of truth.
+        await Task.Yield();
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var job = _jobs.ClaimNextQueued();
+            if (job is null)
+            {
+                try
+                {
+                    await _scheduler.WaitForWakeupAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (_snapshots.GetLatestValidSnapshot(job.Isin) is not null)
+            {
+                // Crash window or independent import: the durable job may still be queued/running,
+                // but the factual initial-retrieval goal already exists. Closing the job without a
+                // second issuer request avoids an avoidable duplicate network call.
+                _jobs.MarkSucceeded(job.Id, null);
+                _logger.LogInformation("Initial retrieval job {JobId} for {FundIsin} was closed because a valid snapshot already existed.", job.Id, job.Isin);
+                continue;
+            }
+
+            await ExecuteJobAsync(job, stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ExecuteJobAsync(FundInitialRetrievalJob job, CancellationToken stoppingToken)
+    {
+        AdapterRetrievalResult result;
+        try
+        {
+            result = await _retrieval.RetrieveOnceAsync(job.Isin, stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            _jobs.RequeueRunning(job.Id);
+            _logger.LogInformation("Initial retrieval job {JobId} for {FundIsin} was requeued during host shutdown.", job.Id, job.Isin);
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            _jobs.MarkFailed(job.Id, "retrieval-cancelled", "The initial retrieval was cancelled before a validated snapshot existed.", null);
+            return;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Initial retrieval job {JobId} for {FundIsin} failed outside the controlled adapter boundary.", job.Id, job.Isin);
+            _jobs.MarkFailed(job.Id, "unexpected-retrieval-error", "The initial retrieval failed unexpectedly before a validated snapshot existed.", null);
+            return;
+        }
+
+        switch (result.Outcome)
+        {
+            case AdapterRetrievalOutcome.Imported:
+                _jobs.MarkSucceeded(job.Id, result.AdapterName);
+                _logger.LogInformation("Initial retrieval job {JobId} for {FundIsin} succeeded with snapshot {SnapshotId}.", job.Id, job.Isin, result.SnapshotId);
+                break;
+            case AdapterRetrievalOutcome.Unsupported:
+                _jobs.MarkUnsupported(job.Id, result.ErrorCode ?? "no-adapter-for-issuer");
+                break;
+            case AdapterRetrievalOutcome.ValidationRejected:
+            case AdapterRetrievalOutcome.AdapterFailed:
+            case AdapterRetrievalOutcome.InvalidIsin:
+                _jobs.MarkFailed(job.Id, result.ErrorCode ?? "unknown-retrieval-failure", result.Message, result.AdapterName);
+                break;
+        }
     }
 }

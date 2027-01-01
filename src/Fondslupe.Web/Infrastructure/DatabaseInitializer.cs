@@ -266,6 +266,24 @@ public sealed class DatabaseInitializer
                 CREATE INDEX IF NOT EXISTS ix_snapshot_validation_events_outcome ON snapshot_validation_events (outcome, occurred_utc);
                 CREATE INDEX IF NOT EXISTS ix_issuers_support_state ON issuers (support_state);
                 """),
+            (5, "0005-initial-retrieval-jobs", """
+                CREATE TABLE IF NOT EXISTS fund_initial_retrieval_jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fund_id INTEGER NOT NULL UNIQUE REFERENCES funds(id),
+                    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'unsupported')),
+                    created_utc TEXT NOT NULL,
+                    updated_utc TEXT NOT NULL,
+                    started_utc TEXT NULL,
+                    finished_utc TEXT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                    last_error_code TEXT NULL,
+                    last_error_message TEXT NULL,
+                    adapter_name TEXT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_fund_initial_retrieval_jobs_state
+                    ON fund_initial_retrieval_jobs (state, id);
+                """),
         };
 
         foreach (var migration in migrations)

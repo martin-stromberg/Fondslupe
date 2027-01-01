@@ -105,6 +105,7 @@ aus. Die API projiziert ausschließlich persistente Fakten als `pending`, `in-pr
   Schritt 9.
 - Keine automatische GitHub-Issue-Erstellung; das bleibt Schritt 12.
 - Keine UI- oder MCP-Datenendpunkte in diesem Schritt.
+- Keine administrative ISIN-Sperrverwaltung. Vorbereitend bleibt die Lazy-/Backfill-Menge dennoch ausdrücklich auf den vorhandenen fachlichen `pending`-Supportzustand begrenzt, damit ein späterer gesperrter Nicht-`pending`-Zustand nicht versehentlich Netzabrufe erbt.
 - Kein reales Emittentennetz in automatisierten Tests; die reale HSBC-Verifikation bleibt externer
   Testinstanznachweis.
 - Keine Abschwächung der Pflichtvalidierung für den Erstimport.

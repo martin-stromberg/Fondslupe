@@ -46,6 +46,9 @@ ohne Datensimulation verbinden.
   implizit erneut Netznutzung erzeugen.
 - Ein bereits valider Snapshot darf durch Lazy- oder Upgrade-Logik niemals erneut initial abgerufen
   werden; `stale` bleibt eine ehrliche Frischeeigenschaft und kein Grund zum Löschen oder Erfinden.
+- Die spätere administrative ISIN-Sperre gehört nicht zu diesem Schritt. Als Vorbereitung darf der
+  Upgrade-Backfill nur den ausdrücklich abrufoffenen `pending`-Supportzustand erfassen und keine
+  zukünftigen nicht-pending Zustände stillschweigend als abrufbar interpretieren.
 - Persistenzfehler müssen als 503/Fehlerantwort sichtbar bleiben und dürfen nicht als falsches
   fachliches `pending` interpretiert werden.
 

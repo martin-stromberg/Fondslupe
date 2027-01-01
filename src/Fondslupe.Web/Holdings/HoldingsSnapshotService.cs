@@ -208,6 +208,62 @@ public sealed class HoldingsSnapshotService
         return events;
     }
 
+    /// <summary>Returns the newest accepted validation event belonging to one persisted snapshot.</summary>
+    public SnapshotValidationEventRecord? GetAcceptedValidationEventForSnapshot(long snapshotId)
+    {
+        using var connection = _database.OpenConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT e.id, e.occurred_utc, f.isin, e.source_key, e.source_url, e.coverage_kind, e.coverage_profile,
+                   e.issuer_reference_date, e.outcome, e.violation_code, e.message, e.metrics_json, e.snapshot_id
+            FROM snapshot_validation_events e
+            JOIN funds f ON f.id = e.fund_id
+            WHERE e.snapshot_id = $snapshotId AND e.outcome = 'accepted'
+            ORDER BY e.id DESC
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$snapshotId", snapshotId);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        return new SnapshotValidationEventRecord(
+            reader.GetInt64(0),
+            ParseUtc(reader.GetString(1)),
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.GetString(4),
+            SnapshotCoverage.FromStorage(reader.GetString(5), reader.GetString(6)),
+            reader.IsDBNull(7) ? null : DateOnly.ParseExact(reader.GetString(7), "yyyy-MM-dd", CultureInfo.InvariantCulture),
+            reader.GetString(8),
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.GetString(10),
+            reader.GetString(11),
+            reader.IsDBNull(12) ? null : reader.GetInt64(12));
+    }
+
+    /// <summary>Returns persistent issuer facts attached to a fund, or null when recognition has not attached an issuer.</summary>
+    public FundIssuerInfo? GetFundIssuer(string isin)
+    {
+        using var connection = _database.OpenConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT i.issuer_key, i.display_name, i.support_state
+            FROM funds f
+            JOIN issuers i ON i.id = f.issuer_id
+            WHERE f.isin = $isin COLLATE NOCASE;
+            """;
+        command.Parameters.AddWithValue("$isin", NormalizeIsin(isin));
+        using var reader = command.ExecuteReader();
+        return reader.Read()
+            ? new FundIssuerInfo(reader.GetString(0), reader.GetString(1), reader.GetString(2))
+            : null;
+    }
+
     /// <summary>Derives the deterministic machine-readable state of a registered fund.</summary>
     public FundStateSnapshot GetFundState(string isin)
     {

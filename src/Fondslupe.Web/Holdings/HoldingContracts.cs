@@ -9,8 +9,14 @@ public enum FundDataState
     /// <summary>A valid snapshot exists and the last successful validation is inside the freshness window.</summary>
     Available,
 
-    /// <summary>No valid snapshot exists yet and the fund is not unsupported.</summary>
+    /// <summary>No valid snapshot exists yet; initial retrieval is durably queued but not actively executing.</summary>
     Pending,
+
+    /// <summary>No valid snapshot exists yet; the durable initial-retrieval job is actively executing.</summary>
+    InProgress,
+
+    /// <summary>No valid snapshot exists because the controlled initial retrieval or validation failed.</summary>
+    Failed,
 
     /// <summary>The fund or its issuer has explicitly been marked as unsupported.</summary>
     Unsupported,
@@ -174,8 +180,14 @@ public sealed record FundStateSnapshot(
     DateTimeOffset? LastSuccessfulValidationAtUtc)
 {
     /// <summary>Gets the lower-case wire/state name required by the project contract.</summary>
-    public string StateName => State.ToString().ToLowerInvariant();
+    public string StateName => State == FundDataState.InProgress ? "in-progress" : State.ToString().ToLowerInvariant();
 }
+
+/// <summary>Issuer facts attached to a registered fund. Values are persistent facts, never inferred from the ISIN.</summary>
+/// <param name="IssuerKey">Canonical issuer key.</param>
+/// <param name="DisplayName">Issuer display name.</param>
+/// <param name="SupportState">Persistent issuer support state.</param>
+public sealed record FundIssuerInfo(string IssuerKey, string DisplayName, string SupportState);
 
 /// <summary>Configurable validation thresholds; the defaults are the binding project acceptance values.</summary>
 public sealed record SnapshotValidationOptions

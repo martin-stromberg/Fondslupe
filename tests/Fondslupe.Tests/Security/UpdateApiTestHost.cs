@@ -51,6 +51,9 @@ internal sealed class UpdateApiTestHost : IDisposable
                     ["Fondslupe:DataDirectory"] = Path.Combine(tempRoot, "data"),
                     ["Fondslupe:BackupDirectory"] = Path.Combine(tempRoot, "backups"),
                     ["Fondslupe:Update:WorkspaceDirectory"] = Path.Combine(tempRoot, "update-workspace"),
+                    // API hosts are network-independent by default. Lazy-retrieval tests opt in
+                    // explicitly and replace the egress gateway with a fixture double.
+                    ["Fondslupe:InitialRetrieval:Enabled"] = "false",
                     // Maximally verbose logging on purpose: secret-hygiene probes must prove that no
                     // attacker-controlled string reaches any server log even when the SDK logs everything.
                     ["Logging:LogLevel:Default"] = "Trace",
