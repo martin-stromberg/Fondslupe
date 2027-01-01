@@ -1059,3 +1059,60 @@ fünf begrenzten Residuen 3–7 umgesetzt.
   erneut zu entscheiden, statt implizit Nested-Type-Sanktionen wiederzueröffnen.
 - `Stream` bleibt eine bedingte Fassade. Die Positivliste begrenzt bekannte Konsumenten; sie macht
   die Abstraktion nicht inhärent sicher.
+
+## Abschluss-Durchlauf (Owner-Entscheidung 2026-01): fail-closed Auflösung, Gateway-Entscheidung, AK-6.7-Amendment
+
+Die Endrunde (`verification-schritt-6-endrunde.md`, Durchlauf 7) bestätigte die Durchlauf-7-Korrekturen
+auf ihren unmittelbaren Pfaden und registrierte drei verbleibende Punkte. Der Owner entschied den
+Abschluss: Der Composition-Root-Befund ist **kein Produktbefund** — ein bösartiger Umbau der
+Vertrauenswurzel ist Reviewsache, keine Scan-Aufgabe (logische Zirkularität: wer die Vertrauenswurzel
+kontrolliert, kontrolliert jede auf ihr aufbauende Kontrolle). AK 6.7 wurde per Plan-Amendment
+(project-plan.md, Amendment 2026-01) ehrlich als Regressionsschutz der Adapterzone gegen Unfälle und
+einfache Umgehungen gefasst. Die beiden bounded technischen Residuen wurden korrigiert beziehungsweise
+entschieden:
+
+### 1. Scan-Auflösung jetzt hermetisch und fail-closed
+
+Die externe Vererbungsauflösung hing implizit am Arbeitsverzeichnis des Harness — Mono.Cecils
+`BaseAssemblyResolver` sucht in `.`/`bin` und fällt auf die Trusted-Platform-Assembly-Liste des
+laufenden Prozesses zurück, die auch die Harness-eigenen Anwendungsassemblys enthält. Genau deshalb
+fehlte `ExternalBaseRootProbe` im unabhängigen Endrunden-Harness, solange das Arbeitsverzeichnis nicht
+das Assembly-Verzeichnis war — und der Auflösungsfehler blieb still. Korrigiert:
+
+- `HermeticAssemblyResolver` (`AdapterMetadataScan.cs`): ausschließlich das Verzeichnis der gescannten
+  Assembly plus die Shared-Framework-Verzeichnisse der laufenden Laufzeit (über TPA abzüglich des
+  Harness-Anwendungsverzeichnisses bestimmt). Kein Arbeitsverzeichnis, kein TPA-/GAC-Fallback.
+- `ResolveInheritanceType` wirft bei nicht auflösbarer Vererbungskette eine
+  `AdapterScanResolutionException` mit klarer Meldung (Referenz, Scope, Begründung) — eine
+  abgeschnittene Kette ist ein Scan-Fehler, niemals eine still übersprungene Kante.
+- Resolver-Lebenszeit an den Scan gebunden (`HermeticScanTarget`), damit zwischengelagerte
+  Abhängigkeitsassemblys keine Dateilocks halten.
+- Regressionstests: `Scan_ResolvesExternalInheritanceFromScannedAssemblyDirectory` (vollständige
+  isolierte Kopie scannt identisch, externe Wurzel erkannt) und
+  `Scan_FailsClosedWithClearErrorWhenInheritanceDependencyIsUnresolvable` (Kopie ohne die externe
+  Fixture-Assembly erzeugt exakt die Endrunden-Harness-Situation und muss fail-closed scheitern).
+
+### 2. Synchrone Gateway-Bauweise: begründet beibehalten (Option b)
+
+Die async-Alternative wurde erneut geprüft: Das ursprüngliche Motiv der Versynchronisierung
+(Nested-Type-Vermeidung) trägt zwar inzwischen anders — der Scan scannt alle Typen und Nested Types
+erben keine Sanktion —, aber ein async Gateway **erzeugt** zwingend Compiler-Lowering mit
+Netzreferenzen, das nur über die Wiedereröffnung der Sanktionsvererbung an Unspeakable-`<`-Lowering
+des Gateways durch den Scan käme. Das ist genau der Vertrauenstransfer, dessen Fälschungshärtung die
+Runden 5–7 kostete. Demgegenüber ist die Blocking-Fläche bounded: semaphor-serialisiert maximal ein
+Abruf gleichzeitig, 60-Sekunden-Timeout, Cancellation vor jedem 80-KiB-Block, 32-MiB-Kappung,
+niederfrequente Einzelabrufe — realistisch null bis zwei blockierte Threads, keine Deadlockfläche
+(genuin synchron end-to-end). Decision Record direkt in `HttpIssuerEgressGateway.cs` dokumentiert.
+
+### Verifikationsstatus
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test` Debug | **351/351 bestanden** |
+| `dotnet test` Release | **351/351 bestanden** |
+| `dotnet test` Release `--collect:"XPlat Code Coverage"` (exakter CI-Modus) | **351/351 bestanden** |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format --verify-no-changes` | sauber |
+
+Der projektseitige Gesamtabschluss mit dem Endstand aller AKs liegt in
+`docs/projects/task/.../acceptance-schritt-6-final.md`.

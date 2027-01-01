@@ -322,3 +322,28 @@ hält damit keinen prozessglobalen Mutationshook mehr — scanerzwungen, nicht n
   (``name`arity(Parameter) -> Rückgabetyp``) statt nur Name/Parameterliste.
 - Keine zusätzliche Adapterfreigabe für Netzwerk-, XML-, Reflection-, Prozess-, Dateipfad- oder
   dynamische Ladeoberflächen.
+
+## Abschluss-Durchlauf (fail-closed Scan-Auflösung, Owner-Entscheidung 2026-01)
+
+### Neue Tests des Abschlussdurchlaufs (+2, gesamt 351)
+
+| Test | Nachweis |
+|---|---|
+| `Scan_ResolvesExternalInheritanceFromScannedAssemblyDirectory` | eine vollständig kopierte Scan-Umgebung (isoliertes Verzeichnis ohne jede Harness-Nähe) scannt identisch: die externe SPI-Basis wird allein über das Verzeichnis der gescannten Assembly aufgelöst und `ExternalBaseRootProbe` bleibt eine erkannte Wurzel — arbeitsverzeichnisunabhängig |
+| `Scan_FailsClosedWithClearErrorWhenInheritanceDependencyIsUnresolvable` | dieselbe Kopie ohne `Fondslupe.ExternalSpiBaseFixture.dll` — exakt die Endrunden-Harness-Situation — erzeugt eine `AdapterScanResolutionException` mit klarer fail-closed-Meldung inklusive Referenz/Scope statt einer still übersprungenen Vererbungskante |
+
+### Verifikationslaeufe
+
+| Lauf | Ergebnis |
+|---|---|
+| `dotnet test` Debug | 351/351 |
+| `dotnet test` Release | 351/351 |
+| `dotnet test` Release `--collect:"XPlat Code Coverage"` | 351/351 |
+| `npm run test:release` | 33/33 |
+
+### Inventarstatus
+
+Unveraendert: die fail-closed-Korrektur aendert Aufloesungs- und Fehlerverhalten des Scans, nicht die
+Positivliste; die synchrone Gateway-Entscheidung (Option b, Decision Record im Produktcode) laesst die
+Nested-Type-Invariante unangetastet — `ProductionGateway_ContainsNoNestedCompilerLoweringTypes` bleibt
+die rote Linie.
