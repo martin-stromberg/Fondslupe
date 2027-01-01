@@ -11,7 +11,7 @@ Webservice für den Blick ins Innere von Fonds und ETFs: Zu einer ISIN liefert d
 
 ## Aktueller Stand
 
-**Schritt 1 — Auslieferungs- und Betriebsgrundgerüst:** Die Anwendung startet ohne vorkonfigurierte Secrets, initialisiert/migriert ihre SQLite-Betriebsdatenhaltung idempotent und beantwortet `/health` ohne Authentifizierung. Fachliche ISIN-Abfragen, Adapter und die Verwaltungsoberfläche folgen in späteren Schritten.
+**Schritt 7 — ISIN-API mit Lazy Loading und ehrlichen Zuständen:** Die geschützten Endpunkte `GET /api/funds/{isin}/status` und `GET /api/funds/{isin}/holdings` registrieren syntaktisch gültige ISIN idempotent und lösen bei fehlendem validiertem Datenbestand genau einen durable deduplizierten Erstabruf aus. Die erste Antwort ist nicht blockierend `pending`; ein serieller Hintergrund-Worker nutzt die Adapter-SPI und die einzige Emittenten-Egress-Gateway-Stelle. Die API meldet anschließend ehrlich `in-progress`, `available`, `failed`, `unsupported` oder `stale`, liefert bei validen Snapshots Positionen, Quelle, Stichtag, Abrufzeitpunkt und Validierungsmetriken und hält `positions=null` ausdrücklich als „kein Datenbestand“. Unterbrochene Aufträge werden nach Prozessneustart ohne Dublette fortgesetzt; vor dem Lazy-Mechanismus registrierte ISIN erhalten einen deduplizierten Upgrade-Backfill. Der maschinelle Vertrag ist in [docs/help/isin-api-vertrag.md](docs/help/isin-api-vertrag.md), Adapter- und Egress-Architektur in [docs/help/adapter-spi-hsbc.md](docs/help/adapter-spi-hsbc.md) beschrieben.
 
 ## Bauen und Testen
 
@@ -34,7 +34,7 @@ curl http://127.0.0.1:5080/health
 
 ## Installation und Betrieb
 
-Siehe [docs/installation/installation.md](docs/installation/installation.md) — Windows/IIS und Linux/systemd, Paketformat, Update-/Rückkehrweg, Watchdog, Loopback-Härtung. Installationen erfolgen ausschließlich aus versionierten Paketen über das mitgelieferte Installations-/Update-Skript, niemals aus ad-hoc kopierten Build-Ausgaben.
+Siehe [docs/installation/installation.md](docs/installation/installation.md) — Windows/IIS und Linux/systemd, Paketformat, Update-/Rückkehrweg, Watchdog, Loopback-Härtung sowie maschinelle Client-Provisionierung, geschützte Update-API und MCP-Registrierung. Eine kompakte Betreiberübersicht liegt in [docs/help/client-update-zugang.md](docs/help/client-update-zugang.md). Installationen erfolgen ausschließlich aus versionierten Paketen über das mitgelieferte Installations-/Update-Skript, niemals aus ad-hoc kopierten Build-Ausgaben.
 
 ## Entwicklung
 

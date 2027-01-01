@@ -60,10 +60,24 @@ const dryRunPlugins = [
   ]
 ];
 
-// RC version determination for staging lives in staging-ci.yml, which invokes
-// semantic-release with a --branches override against this same config.
+// Pre-release chains (binding, see docs/installation/installation.md):
+//  - staging            -> X.Y.Z-rc.N          (integration verification chain)
+//  - projekt/fondslupe  -> X.Y.Z-rc-projekt.N  (project chain consumed by productive installations)
+//
+// The prerelease identifier "rc-projekt" is a single semver identifier (no dot), because
+// semantic-release matches a branch's own tags via prerelease-array element equality.
+// Chain isolation is guaranteed by semantic-release's tag filtering: a tag only counts
+// towards a prerelease branch when one of its prerelease identifiers equals the branch's
+// prerelease name exactly, so rc-projekt tags never influence the staging rc counter and
+// vice versa. For updaters (msTools.Updater) "rc-projekt" sorts after "rc" at equal base
+// version, so project-chain releases are always accepted as newer than same-base staging
+// releases, while staging releases never trigger a cross-chain downgrade.
 module.exports = {
-  branches: ["main", { name: "staging", prerelease: "rc" }],
+  branches: [
+    "main",
+    { name: "staging", prerelease: "rc" },
+    { name: "projekt/fondslupe", prerelease: "rc-projekt", channel: "projekt" }
+  ],
   tagFormat: "v${version}",
   plugins: process.env.RESOLVE_DRY_RUN === "true" ? dryRunPlugins : releasePlugins
 };

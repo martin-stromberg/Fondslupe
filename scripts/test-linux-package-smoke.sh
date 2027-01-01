@@ -59,7 +59,37 @@ fi
 chmod +x "$extract_dir/Fondslupe.Web"
 
 cd "$extract_dir"
-mkdir -p smoke-data
+mkdir -p smoke-data cli-data
+if ! ./Fondslupe.Web clients create --name smoke-agent --scopes update:control --data-directory "$extract_dir/cli-data" > client-create.json 2> client-create.err; then
+  echo "ERROR: packaged clients create command failed." >&2
+  cat client-create.err >&2 || true
+  exit 1
+fi
+if ! ./Fondslupe.Web clients list --data-directory "$extract_dir/cli-data" > client-list.json 2> client-list.err; then
+  echo "ERROR: packaged clients list command failed." >&2
+  cat client-list.err >&2 || true
+  exit 1
+fi
+node <<'NODE'
+const fs = require("node:fs");
+const created = JSON.parse(fs.readFileSync("client-create.json", "utf8"));
+const listedRaw = fs.readFileSync("client-list.json", "utf8");
+const listed = JSON.parse(listedRaw);
+if (!created.token || !created.token.startsWith("flup_")) {
+  console.error("ERROR: packaged clients create did not return a one-time opaque token.");
+  process.exit(1);
+}
+if (!Array.isArray(listed) || !listed.some((client) => client.name === "smoke-agent" && client.scopes.includes("update:control"))) {
+  console.error("ERROR: packaged clients list did not return the provisioned smoke client.");
+  process.exit(1);
+}
+if (listedRaw.includes(created.token) || listedRaw.toLowerCase().includes("tokenhash")) {
+  console.error("ERROR: packaged clients list exposed token material.");
+  process.exit(1);
+}
+NODE
+echo "Packaged client CLI smoke verification passed."
+
 Fondslupe__DataDirectory="$extract_dir/smoke-data" Fondslupe__Port="$port" ./Fondslupe.Web > app.out.log 2>&1 &
 app_pid=$!
 echo "Started linux-x64 smoke app pid $app_pid on loopback port $port."

@@ -36,6 +36,25 @@ außerprozessualen Watchdog.
 | `Fondslupe:DataDirectory` (Env `FONDSLUPE__DataDirectory`) | Verzeichnis der SQLite-Datenbank | `data` unterhalb des Anwendungsverzeichnisses |
 | `Fondslupe:Port` | TCP-Port der Kestrel-Bindung (außerhalb von IIS) | `5080` |
 | `Fondslupe:BindAddresses` | Ausdrückliche Bindeadressen, `;`-getrennt | leer = Loopback-only |
+| `Fondslupe:BackupDirectory` | Verzeichnis integritätsgesicherter SQLite-Backups | `<DataDirectory>/backups` |
+| `Fondslupe:Update:WorkspaceDirectory` | Download-/Status-/Lock-Arbeitsbereich der Update-Orchestrierung | `<DataDirectory>/update` |
+| `Fondslupe:Update:SelfUpdateEnabled` | Automatischer Update-Impuls aktiv (`true`/`false`) | `false` |
+| `Fondslupe:Update:ScheduledTimeUtc` | Täglicher Impuls in UTC (`HH:mm`); leer = Intervallbetrieb | `02:30` |
+| `Fondslupe:Update:CheckIntervalMinutes` | Intervall im Intervallbetrieb | `360` |
+| `Fondslupe:Update:Channel` | `prerelease` oder `stable` | `prerelease` |
+| `Fondslupe:SnapshotValidation:FullCoverageMinimumWeightPercent` | untere inklusive Gewichtssummen-Schwelle bei Volldeckung | `98` |
+| `Fondslupe:SnapshotValidation:FullCoverageMaximumWeightPercent` | obere inklusive Gewichtssummen-Schwelle bei Volldeckung | `102` |
+| `Fondslupe:SnapshotValidation:ReferenceDataMaximumAgeDays` | maximal zulässiges Kalenderalter des Emittenten-Stichtags | `10` |
+| `Fondslupe:SnapshotValidation:StaleAfterHours` | Stunden ohne erfolgreiche validierte Erneuerung bis `stale` | `72` |
+| `Fondslupe:InitialRetrieval:Enabled` | serielle Ausführung initialer Emittentenabrufe aktiv; `false` pausiert nur die Ausführung ohne durable Jobs zu löschen oder Recovery/Backfill zu verbergen | `true` |
+| `Fondslupe:InitialRetrieval:DueJobPollIntervalMilliseconds` | lokale netzfreie Prüffrequenz für fällige Recovery-/Retry-Zeitpunkte; ändert nicht das fachliche Emittenten-Backoff | `60000` |
+| `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter | `600` |
+
+Die Update-Steuerung ist in diesem Stand bewusst nicht als ungeschützter HTTP-Endpunkt
+geöffnet. Der automatische Impuls nutzt intern dieselbe Orchestrierung wie spätere
+geschützte HTTP-, MCP- und UI-Zugänge; Backup, Sperrverhalten und Fehlerverlauf sind
+dadurch einheitlich. Details stehen in
+[../installation/installation.md](../installation/installation.md).
 
 **Loopback-Standard:** Ohne `BindAddresses` lauscht die Anwendung ausschließlich auf
 `127.0.0.1` und `::1`. Wird eine Nicht-Loopback-Adresse konfiguriert, erscheint beim Start
@@ -44,6 +63,10 @@ Betreiberentscheidung, siehe [../installation/installation.md](../installation/i
 
 **Secrets:** Diese Anwendungsstufe benötigt keine Secrets. Ein fehlendes Secret in einer
 nicht benötigten Konfiguration verhindert den Start nicht — das ist absichtlich so.
+
+Der interne append-only-Snapshot-, Validierungs- und Zustandskern ist in
+[snapshot-validierungskern.md](snapshot-validierungskern.md) beschrieben. Er besitzt in
+diesem Stand noch keine öffentliche ISIN-Abfrage und keine Emittentenanbindung.
 
 ## Fehlerbilder
 
