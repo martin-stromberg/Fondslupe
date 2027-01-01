@@ -275,4 +275,50 @@ hält damit keinen prozessglobalen Mutationshook mehr — scanerzwungen, nicht n
 ### Inventar-Delta
 
 - Typoberflächen: 86 → **84** (`System.Text.CodePagesEncodingProvider` und `System.Text.EncodingProvider` nach der RegisterProvider-Verlagerung ungenutzt und exactness-erzwungen entfernt).
-- Member-kontrollierte Typen: weiterhin **14** (`Task`1` neu member-kontrolliert, `CodePagesEncodingProvider` entfallen) — erstmals **signaturgenau** statt namensbasiert.
+- Member-kontrollierte Typen: weiterhin **14** (``Task`1`` neu member-kontrolliert, `CodePagesEncodingProvider` entfallen) — erstmals **signaturgenau** statt namensbasiert.
+
+
+---
+
+## Korrektur-Durchlauf 7 (strukturelle Scanumgehungs-Korrekturen, Verifikation Durchlauf 6)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test Fondslupe.slnx --nologo --no-restore` (Debug) | **349/349 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --configuration Release --nologo --no-restore` | **349/349 bestanden**, 0 Fehler, 0 übersprungen |
+| `dotnet test Fondslupe.slnx --configuration Release --collect:"XPlat Code Coverage"` (exakter CI-Coverage-Modus) | **349/349 bestanden**, 0 Fehler, 0 übersprungen; Coverage-Artefakt erzeugt |
+| `npm run test:release` | **33/33 bestanden** (fail 0) |
+| `dotnet format Fondslupe.slnx --verify-no-changes --no-restore` | **sauber**, Exit 0 |
+| `git diff --check` | **sauber**, Exit 0 |
+
+### Neue oder erweiterte Tests des siebten Korrekturdurchlaufs (+13 netto)
+
+| Test | Nachweis |
+|---|---|
+| `ProductionGateway_ContainsNoNestedCompilerLoweringTypes` | strukturelle Invariante: Das Produktiv-Gateway enthält keine Nested Types mehr; async/await- oder Lambda-Wiedereinführung im Netzwerkpfad wird sofort rot |
+| `Scan_DetectsHandwrittenNestedHttpClientBehindForgedCompilerGeneratedAttribute` | die exakte Verifizierungsform — handgeschriebener Nested Type plus manuell gesetztem `[CompilerGenerated]` plus eigenem `HttpClient` — wird trotz Attribut erkannt |
+| `AssemblyWideScan_DetectsNestedGatewayHttpClientBehindForgedCompilerGeneratedAttribute` | dieselbe Injektion am exakten Produktiv-Metadatennamen `Fondslupe.Web.Adapters.HttpIssuerEgressGateway` scheitert im assemblyweiten Scan |
+| `AdapterFacingGatewayProxy_CannotBeDisposedThroughAnyCastFormAndInnerGatewaySurvives` | direkte, pattern-basierte und generisch laundernde Casts auf `IDisposable`/`IAsyncDisposable` scheitern zur Laufzeit; das innere Gateway bleibt funktionsfähig und undisposed |
+| `IssuerEgressGatewayContract_NeverInheritsDisposalOwnership` | Invariante gegen künftiges Erben von `IDisposable`/`IAsyncDisposable` am SPI-Vertrag oder am Proxy |
+| `Scan_MemberSignatureEvidenceIncludesGenericArityAndReturnType` | Memberkontrolle führt generische Arität und Rückgabetyp im vollständigen CLR-Signaturschlüssel |
+| `AdapterScan_ScansEveryRootShapePayload` (4 → 12 Fälle) | committed externe und tiefe Vererbungsketten: externe generische SPI-Basis, mehrstufige generische Basisklassen, vier generische Zwischenebenen, generische Interface-Ketten, Mischformen, geschachtelte generische Basen und nicht-generische Zwischenformen werden jeweils als Wurzel erkannt und ihre XmlUrlResolver-Nutzlast gescannt |
+
+### Kompilierte Probe-Fixtures und Produktivänderungen
+
+| Artefakt | Zweck |
+|---|---|
+| `tests/Fondslupe.ExternalSpiBaseFixture/` | separate Assembly mit externer generischer SPI-Basis; beweist assemblyübergreifende Wurzelerkennung ohne die Hülle extern auszudehnen |
+| `AssemblyWideNestedGatewayForgeryProbe.cs` | kompilierter Stand-in am exakten Produktiv-Gateway-Namen mit gefälschtem CompilerGenerated-Nested-Type und eigenem `HttpClient` |
+| `NestedSanctionGatewayProbe` | umgeformt auf die exakte Attributfälschung des Verifizierers; die frühere Async-Negativkontrolle entfällt, weil das Produktiv-Gateway keine Compiler-Lowering-Nested-Types mehr haben darf |
+| `GenericMemberSignatureProbe` | nicht inventarisiertes generisches Mitglied zur Signaturbeweis-Regression |
+| `IssuerEgressGatewayProxy.cs` | Produktivboundary: nicht-disposable einzige Gateway-Form, die Adapter erhalten |
+| `Program.cs` | DI trennt container-owned `HttpIssuerEgressGateway` von dem an Adapter ausgegebenen Proxy |
+| `HttpIssuerEgressGateway.cs` | bewusst synchroner, nested-type-freier Netzwerkpfad (`HttpClient.Send`, bounded synchrone Kopie) bei unverändertem Task-Vertrag |
+
+### Inventarstatus
+
+- Typoberflächen: unverändert **84**.
+- Member-kontrollierte Typen: unverändert **14**, jetzt mit vollständigem CLR-Signaturschlüssel
+  (``name`arity(Parameter) -> Rückgabetyp``) statt nur Name/Parameterliste.
+- Keine zusätzliche Adapterfreigabe für Netzwerk-, XML-, Reflection-, Prozess-, Dateipfad- oder
+  dynamische Ladeoberflächen.

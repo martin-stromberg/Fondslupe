@@ -17,6 +17,7 @@
     <ProjectReference Include="..\..\src\Fondslupe.Web\Fondslupe.Web.csproj" />
     <ProjectReference Include="..\Fondslupe.UpdateLockProbe\Fondslupe.UpdateLockProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Fondslupe.SnapshotCrashProbe\Fondslupe.SnapshotCrashProbe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\Fondslupe.ExternalSpiBaseFixture\Fondslupe.ExternalSpiBaseFixture.csproj" />
   </ItemGroup>
 
   <ItemGroup>

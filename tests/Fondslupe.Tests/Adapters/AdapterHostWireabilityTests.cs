@@ -49,6 +49,66 @@ public sealed class AdapterHostWireabilityTests
 
         var gateway = host.Factory.Services.GetRequiredService<IIssuerEgressGateway>();
 
-        Assert.IsType<HttpIssuerEgressGateway>(gateway);
+        var proxy = Assert.IsType<IssuerEgressGatewayProxy>(gateway);
+
+        var service = host.Factory.Services.GetRequiredService<IssuerAdapterRetrievalService>();
+        var serviceGatewayField = typeof(IssuerAdapterRetrievalService).GetField(
+            "_gateway",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(serviceGatewayField);
+        Assert.Same(proxy, serviceGatewayField!.GetValue(service));
     }
+
+    [Fact]
+    public async Task AdapterFacingGatewayProxy_CannotBeDisposedThroughAnyCastFormAndInnerGatewaySurvives()
+    {
+        var inner = new DisposableCountingGateway();
+        IIssuerEgressGateway adapterFacingGateway = new IssuerEgressGatewayProxy(inner);
+
+        Assert.False(adapterFacingGateway is IDisposable);
+        Assert.Null(adapterFacingGateway as IDisposable);
+        Assert.Throws<InvalidCastException>(() => ((IDisposable)adapterFacingGateway).Dispose());
+        Assert.Throws<InvalidCastException>(() => LaunderedGenericCast<IDisposable>(adapterFacingGateway).Dispose());
+        Assert.False(adapterFacingGateway is IAsyncDisposable);
+        Assert.Null(adapterFacingGateway as IAsyncDisposable);
+        Assert.Throws<InvalidCastException>(() => GenericCast<IAsyncDisposable>(adapterFacingGateway).DisposeAsync());
+
+        var response = await adapterFacingGateway.GetAsync(new Uri("urn:fixture:proxy-boundary"));
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal(1, inner.CallCount);
+        Assert.False(inner.Disposed);
+
+        static T LaunderedGenericCast<T>(object value)
+            where T : class, IDisposable
+            => (T)value;
+
+        static T GenericCast<T>(object value)
+            where T : class
+            => (T)value;
+    }
+
+    [Fact]
+    public void IssuerEgressGatewayContract_NeverInheritsDisposalOwnership()
+    {
+        Assert.DoesNotContain(typeof(IDisposable), typeof(IIssuerEgressGateway).GetInterfaces());
+        Assert.DoesNotContain(typeof(IAsyncDisposable), typeof(IIssuerEgressGateway).GetInterfaces());
+        Assert.False(typeof(IDisposable).IsAssignableFrom(typeof(IssuerEgressGatewayProxy)));
+        Assert.False(typeof(IAsyncDisposable).IsAssignableFrom(typeof(IssuerEgressGatewayProxy)));
+    }
+
+    private sealed class DisposableCountingGateway : IIssuerEgressGateway, IDisposable
+    {
+        public int CallCount { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public Task<IssuerEgressResponse> GetAsync(Uri url, CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult(new IssuerEgressResponse(200, Array.Empty<byte>(), null));
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
 }

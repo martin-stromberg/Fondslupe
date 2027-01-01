@@ -61,7 +61,7 @@ internal static class LegitimateAdapterProbe
     public static async Task<int> RetrieveAsync(Fondslupe.Web.Adapters.IIssuerEgressGateway gateway)
     {
         var response = await gateway.GetAsync(new System.Uri("urn:fixture:probe"), CancellationToken.None);
-        return response.StatusCode;
+        return response.StatusCode + new[] { 0 }.Select(static value => value).Sum();
     }
 }
 
@@ -81,4 +81,11 @@ internal static class MemberControlledUriProbe
 {
     public static bool IsFile(System.Uri uri)
         => uri.IsFile;
+}
+
+/// <summary>Probe: a non-inventory generic member on member-controlled Array must expose generic arity and return type in the signature evidence.</summary>
+internal static class GenericMemberSignatureProbe
+{
+    public static object Wrap(byte[] bytes)
+        => System.Array.AsReadOnly(bytes);
 }

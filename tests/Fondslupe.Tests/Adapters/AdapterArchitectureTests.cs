@@ -73,15 +73,17 @@ public sealed class AdapterArchitectureTests
     }
 
     [Fact]
-    public void ExactlyOneProductionGatewayFileExists()
+    public void ExactlyOneNetworkGatewayFilePlusOneNonDisposableProxyFileExists()
     {
         var gateways = AdapterEgressScan.EnumerateAdapterSources(AdapterDirectory())
             .Where(file => file.Contains("EgressGateway", StringComparison.Ordinal))
             .Where(file => !file.EndsWith("Contracts.cs", StringComparison.Ordinal))
+            .OrderBy(file => file, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Single(gateways);
+        Assert.Equal(2, gateways.Length);
         Assert.EndsWith("HttpIssuerEgressGateway.cs", gateways[0], StringComparison.Ordinal);
+        Assert.EndsWith("IssuerEgressGatewayProxy.cs", gateways[1], StringComparison.Ordinal);
     }
 
     /// <summary>

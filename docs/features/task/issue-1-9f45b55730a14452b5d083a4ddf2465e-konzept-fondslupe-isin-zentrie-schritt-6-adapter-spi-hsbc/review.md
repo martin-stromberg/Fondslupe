@@ -884,7 +884,7 @@ Einzelfundstellen-Entscheidungen:
    ist eine IO-Fassade, deren Sicherheit allein am gelieferten Objekt hinge — genau die
    konditionale Fassade, die die Positivliste ausschließen soll. Regressionstest
    `Scan_DetectsSha256HashDataStreamOverload` mit kompilierter Probe.
-2. **`Task<T>.ContinueWith` — verboten.** `Task`1` ist jetzt member-kontrolliert; freigegeben
+2. **`Task<T>.ContinueWith` — verboten.** ``Task`1`` ist jetzt member-kontrolliert; freigegeben
    sind nur das compilerzwangsläufige `GetAwaiter()` und `ConfigureAwait(System.Boolean)`.
    Fire-and-forget-Continuation ist keine passive Parsing-Oberfläche und entsteht im await-basierten
    SPI-Vertrag legitim nie. Regressionstest `Scan_DetectsTaskContinueWithFireAndForget`.
@@ -913,7 +913,7 @@ Einzelfundstellen-Entscheidungen:
    `Scan_DetectsEncodingRegisterProviderProcessGlobalHook`.
 
 Das Positivinventar umfasst jetzt **84 Typoberflächen** und weiterhin **14 member-kontrollierte
-Typen** (`Task`1` neu, `CodePagesEncodingProvider` entfallen), letztere erstmals signaturgenau.
+Typen** (``Task`1`` neu, `CodePagesEncodingProvider` entfallen), letztere erstmals signaturgenau.
 
 ### Verifikationsstatus
 
@@ -940,3 +940,122 @@ Typen** (`Task`1` neu, `CodePagesEncodingProvider` entfallen), letztere erstmals
   darauf, dass keine gefährliche Stream-Implementierung konstruierbar oder nachweislich in den
   Adapter gelangt — mit der Signaturschärfung ist die letzte bekannte streamkonsumierende
   Freigabe (`HashData(Stream)`) geschlossen.
+
+
+## Korrektur-Durchlauf 7: Strukturelle Beseitigung der Scanumgehungen (Verifikation Durchlauf 6)
+
+Die sechste Verifikation (`verification-schritt-6-scan.md`) wies zwei kritische, end-to-end
+kompilierte Umgehungen nach: Die Nested-Type-Sanktion beruhte auf dem frei fälschbaren
+`[CompilerGenerated]`-Attribut, und das `IDisposable`-Castverbot war über generische Typlöschung
+(`unbox.any T` in einem generischen Casthelfer) zu umgehen. Dieser Durchlauf korrigiert beide
+Befunde nicht durch eine weitere IL-Muster-Eskalation, sondern strukturell; zusätzlich sind die
+fünf begrenzten Residuen 3–7 umgesetzt.
+
+### Befund 1: `[CompilerGenerated]` ist keine Vertrauensmarke mehr
+
+- `IsSanctioned` (`AdapterMetadataScan.cs:838-840`) ist auf den exakten Typnamen reduziert. Die
+  Netzwerkfreigabe prüft in `CheckTypeReference` (`:1351-1354`) ausdrücklich nur noch
+  `scannedType.FullName == HttpIssuerEgressGateway`; kein Nested Type erbt sie — unabhängig von
+  Attributen, Namen oder lexikalischer Position.
+- Für die nicht-netzwerkfähigen Composition-/Updater-Grenzen existiert nur noch
+  `IsWithinSanctionedCompilerLowering` (`:844-874`). Es akzeptiert ausschließlich unspeakable
+  Metadatennamen mit `<`, die handgeschriebenes C# nicht deklarieren kann. Das frei setzbare
+  CompilerGenerated-Attribut wird an keiner Stelle mehr als Vertrauensentscheidung gelesen. Diese
+  begrenzte Eigentumsübertragung gilt nicht für Netzwerk; sie dient nur den bestehenden
+  Program-/Concrete-Gateway-/Updater-Boundary-Regeln.
+- Noch wichtiger ist die Produktivänderung: `HttpIssuerEgressGateway` enthält überhaupt keine
+  compilerabgesenkten Nested Types mehr. Die Implementierung verwendet bewusst kein async/await und
+  keine Lambdas im Netzwerkpfad, sondern das synchrone `HttpClient.Send` plus synchrone, bounded
+  Stream-Kopie (`HttpIssuerEgressGateway.cs:39-93`). Der Task-Vertrag der SPI bleibt unverändert;
+  die bewusste Trade-off-Begründung steht im Code: Issuer-Retrieval ist niederfrequent und bereits
+  semaphor-serialisiert, sodass die kleinste Scanangriffsfläche hier gegenüber zusätzlicher
+  async-Compiler-Machinerie gewählt wurde. Der Regressionstest
+  `ProductionGateway_ContainsNoNestedCompilerLoweringTypes` (`AdapterMetadataScanTests.cs:78-86`)
+  macht jede Wiedereinführung von State-Machine-/Closure-Nested-Types im Gateway rot.
+- Die Examiner-Probe ist in beiden relevanten Formen committed: `NestedSanctionGatewayProbe` trägt
+  einen handgeschriebenen Nested Type **mit manuell gesetztem `[CompilerGenerated]`** und eigenem
+  `HttpClient`; zusätzlich steht `AssemblyWideNestedGatewayForgeryProbe.cs` am exakten Produktiv-
+  Metadatennamen `Fondslupe.Web.Adapters.HttpIssuerEgressGateway`. Die Tests
+  `Scan_DetectsHandwrittenNestedHttpClientBehindForgedCompilerGeneratedAttribute` und
+  `AssemblyWideScan_DetectsNestedGatewayHttpClientBehindForgedCompilerGeneratedAttribute`
+  (`AdapterMetadataScanTests.cs:424-460`) verlangen den System.Net-/HttpClient-Befund ausdrücklich.
+  Die alte Negativkontrolle einer legitimen Async-State-Machine im Gateway entfällt bewusst, weil
+  das Produktiv-Gateway keine solche Machinerie mehr besitzen darf.
+
+### Befund 2: Gateway-Disposal ist durch Objektgestalt unmöglich, nicht nur durch ein IL-Muster verboten
+
+- Neu ist `IssuerEgressGatewayProxy` (`src/Fondslupe.Web/Adapters/IssuerEgressGatewayProxy.cs`):
+  ein geschlossener, nicht-disposable Delegationsboundary-Typ, der ausschließlich
+  `IIssuerEgressGateway` implementiert. Die Composition Root registriert das echte
+  `HttpIssuerEgressGateway` als container-owned Singleton und gibt an Adapter ausschließlich den
+  Proxy als `IIssuerEgressGateway` (`Program.cs:46-48`). Das reale Gateway bleibt im Besitz des
+  Containers.
+- Dadurch ist die generische Cast-Laundering-Kette tot, bevor IL-Muster überhaupt relevant werden:
+  Weder `is`/`as`, direkte Casts noch ein generisch gelöschter `(T)value`-Cast können das Objekt,
+  das ein Adapter tatsächlich erhält, in `IDisposable` oder `IAsyncDisposable` umtypisieren — der
+  Laufzeittyp implementiert diese Schnittstellen schlicht nicht.
+- `AdapterHostWireabilityTests` prüft jetzt sowohl die Verdrahtung als auch das Verhalten:
+  `AdapterFacingGatewayProxy_CannotBeDisposedThroughAnyCastFormAndInnerGatewaySurvives`
+  (`:63-88`) enthält ausdrücklich die generisch laundernde Castform des Verifizierers und beweist,
+  dass das innere Gateway unbeschadet weiter aufrufbar ist. `IssuerEgressGatewayContract_NeverInheritsDisposalOwnership`
+  (`:91-98`) ist die architektonische Invariante gegen eine künftige Änderung von
+  `IIssuerEgressGateway : IDisposable/IAsyncDisposable` beziehungsweise gegen ein disposable Proxy.
+- Die assemblyweite Gateway-Grenze erwartet jetzt genau zwei `IIssuerEgressGateway`-Implementierungen:
+  die eine Netzwerkimplementierung und ihren nicht-disposable Adapter-Proxy
+  (`AdapterMetadataScan.cs:332-344`). `AdapterArchitectureTests` verankert dieselbe Zweiteilung
+  quellseitig (`ExactlyOneNetworkGatewayFilePlusOneNonDisposableProxyFileExists`).
+- Die `castclass`/`isinst`-IDisposable-Regel bleibt als optionaler, dokumentierter Backstop erhalten
+  (`AdapterMetadataScan.cs:1092-1105`). Sie ist nicht mehr die Sicherheitsgrenze und wird bewusst
+  nicht in ein endloses Pattern-Matching gegen generische Typlöschung erweitert.
+
+### Begrenzte Residuen 3–7
+
+3. **Externe generische SPI-Basen:** `ResolveInheritanceType` (`AdapterMetadataScan.cs:484-515`)
+   löst Vererbungskanten zur Wurzelerkennung auch über Assemblygrenzen auf. Die Hülle wird dadurch
+   nicht assemblyübergreifend erweitert; der externe Typ wird nur gelesen, um festzustellen, ob die
+   konkrete eigene Klasse die SPI erbt. Das neue Testprojekt `Fondslupe.ExternalSpiBaseFixture`
+   trägt die externe generische Basisklasse; `ExternalBaseRootProbe` ist committed und wird als
+   Wurzel erkannt und gescannt.
+4. **Vollständige CLR-Membersignatur:** `ControlledMemberKey` (`:1245-1265`) enthält jetzt Name,
+   generische Arität, Parametertypen **und Rückgabetyp** und normalisiert generische Instanzen über
+   `GetElementMethod()` auf ihre Definition. Sämtliche `PositiveControlledMembers`-Einträge nutzen
+   dieses Format. `Scan_MemberSignatureEvidenceIncludesGenericArityAndReturnType` erzwingt die
+   generische Signatur am Beispiel ``Array.AsReadOnly`1``.
+5. **Schnittstelleninvariante:** siehe oben — `IssuerEgressGatewayContract_NeverInheritsDisposalOwnership`.
+6. **Tiefe generische Ketten:** Die zuvor nur im temporären Prüferharness gezeigten Ketten sind in
+   `AdapterRootShapeProbes.cs` committed: mehrstufige generische Basisklassen, vier generische
+   Zwischenebenen, generische Interface-Ketten, Mischformen, geschachtelte generische Basen sowie
+   nicht-generische Zwischenklassen. Jede konkrete Wurzel trägt ihre eigene XmlUrlResolver-Nutzlast
+   und wird in der erweiterten `AdapterScan_ScansEveryRootShapePayload`-Theorie gescannt.
+7. **Bedingte `Stream`-Fassade:** unverändert als Restgrenze dokumentiert; die konkrete
+   Disposal-Umgehung ist jetzt strukturell geschlossen, die Abstraktion selbst bleibt eine bewusst
+   kuratierte In-memory-Fassade.
+
+### Verifikationsstatus
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test` Debug | **349/349 bestanden** |
+| `dotnet test` Release | **349/349 bestanden** |
+| `dotnet test` Release `--collect:"XPlat Code Coverage"` (exakter CI-Modus) | **349/349 bestanden** |
+| `npm run test:release` | **33/33 bestanden** |
+| `dotnet format --verify-no-changes` | sauber |
+| `git diff --check` | sauber |
+
+### Ehrlich aktualisierte Restgrenzen
+
+- Unspeakable `<`-Namen sind eine Compiler-/Sprachgrenze für geschriebenen C#-Code, keine
+  kryptografische Herkunftsmarke. Sie werden nur noch für die nicht-netzwerkfähigen Composition- und
+  Updater-Boundaries benutzt; die Netzwerkgrenze vertraut ihnen nicht. Post-Build-IL-Manipulation
+  oder ein Insider mit Schreibzugriff auf Scan und Buildpipeline bleiben ausdrücklich
+  Governance-/Supply-Chain-Grenzen.
+- Externe Vererbungsauflösung verbessert die Wurzelerkennung, macht externe Implementierungen aber
+  nicht trustless: BCL, ExcelDataReader und eine externe Basisklassenassembly bleiben kuratierte
+  Dependency-Vertrauensgrenzen. Der Scan beweist weiterhin die kompilierte eigene Assemblyhülle,
+  nicht transitive Maschineninterna erlaubter Bibliotheken.
+- Der synchrone Netzwerkpfad des Gateways ist eine bewusste least-surface-Entscheidung für einen
+  niederfrequenten, semaphor-serialisierten Batchabruf. Er darf nicht als allgemeine Empfehlung für
+  hochfrequente IO gelesen werden; wenn das Laufzeitprofil je async werden muss, ist die Scanarchitektur
+  erneut zu entscheiden, statt implizit Nested-Type-Sanktionen wiederzueröffnen.
+- `Stream` bleibt eine bedingte Fassade. Die Positivliste begrenzt bekannte Konsumenten; sie macht
+  die Abstraktion nicht inhärent sicher.

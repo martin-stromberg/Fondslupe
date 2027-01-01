@@ -18,6 +18,7 @@ namespace Fondslupe.Tests.Adapters;
 internal static class AdapterMetadataScan
 {
     private const string ProductionGatewayType = "Fondslupe.Web.Adapters.HttpIssuerEgressGateway";
+    private const string ProductionGatewayProxyType = "Fondslupe.Web.Adapters.IssuerEgressGatewayProxy";
 
     // Least-privilege positive lists of the final-round assembly inventory. Being sanctioned is
     // surface-specific: the gateway may touch System.Net.Http, the composition root may wire the
@@ -185,57 +186,57 @@ internal static class AdapterMetadataScan
     private static readonly IReadOnlyDictionary<string, HashSet<string>> PositiveControlledMembers =
         new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
         {
-            ["System.Array"] = new(StringComparer.Ordinal) { "Empty()", "Resize(!!0[]&,System.Int32)" },
+            ["System.Array"] = new(StringComparer.Ordinal) { "Empty`1() -> !!0[]", "Resize`1(!!0[]&,System.Int32) -> System.Void" },
             ["System.Type"] = new(StringComparer.Ordinal)
             {
-                "GetTypeFromHandle(System.RuntimeTypeHandle)",
-                "op_Equality(System.Type,System.Type)",
-                "op_Inequality(System.Type,System.Type)",
+                "GetTypeFromHandle(System.RuntimeTypeHandle) -> System.Type",
+                "op_Equality(System.Type,System.Type) -> System.Boolean",
+                "op_Inequality(System.Type,System.Type) -> System.Boolean",
             },
-            ["System.Reflection.MemberInfo"] = new(StringComparer.Ordinal) { "get_Name()" },
-            ["System.Uri"] = new(StringComparer.Ordinal) { ".ctor(System.String)", "get_AbsoluteUri()" },
-            ["System.Convert"] = new(StringComparer.Ordinal) { "ToHexString(System.Byte[])" },
-            ["System.TimeProvider"] = new(StringComparer.Ordinal) { ".ctor()", "GetUtcNow()" },
+            ["System.Reflection.MemberInfo"] = new(StringComparer.Ordinal) { "get_Name() -> System.String" },
+            ["System.Uri"] = new(StringComparer.Ordinal) { ".ctor(System.String) -> System.Void", "get_AbsoluteUri() -> System.String" },
+            ["System.Convert"] = new(StringComparer.Ordinal) { "ToHexString(System.Byte[]) -> System.String" },
+            ["System.TimeProvider"] = new(StringComparer.Ordinal) { ".ctor() -> System.Void", "GetUtcNow() -> System.DateTimeOffset" },
             ["System.IO.MemoryStream"] = new(StringComparer.Ordinal)
             {
-                ".ctor()",
-                ".ctor(System.Byte[],System.Boolean)",
-                "Write(System.Byte[],System.Int32,System.Int32)",
-                "Write(System.ReadOnlySpan`1<System.Byte>)",
-                "ToArray()",
-                "get_Length()",
+                ".ctor() -> System.Void",
+                ".ctor(System.Byte[],System.Boolean) -> System.Void",
+                "Write(System.Byte[],System.Int32,System.Int32) -> System.Void",
+                "Write(System.ReadOnlySpan`1<System.Byte>) -> System.Void",
+                "ToArray() -> System.Byte[]",
+                "get_Length() -> System.Int64",
             },
             ["System.Buffers.Binary.BinaryPrimitives"] = new(StringComparer.Ordinal)
             {
-                "ReadUInt16LittleEndian(System.ReadOnlySpan`1<System.Byte>)",
-                "ReadUInt32LittleEndian(System.ReadOnlySpan`1<System.Byte>)",
-                "ReadUInt64LittleEndian(System.ReadOnlySpan`1<System.Byte>)",
+                "ReadUInt16LittleEndian(System.ReadOnlySpan`1<System.Byte>) -> System.UInt16",
+                "ReadUInt32LittleEndian(System.ReadOnlySpan`1<System.Byte>) -> System.UInt32",
+                "ReadUInt64LittleEndian(System.ReadOnlySpan`1<System.Byte>) -> System.UInt64",
             },
             // Encoding registration is a process-global mutation hook and therefore NOT part of the
             // adapter surface: the code-page provider is registered once by the composition root
             // (Program) and by the test harness, never by parsing code. GetString is admitted only
             // in its bounded managed-array overload; the pointer overload remains excluded even if
             // unsafe compilation were ever enabled.
-            ["System.Text.Encoding"] = new(StringComparer.Ordinal) { "get_Unicode()", "GetString(System.Byte[],System.Int32,System.Int32)" },
-            ["System.Globalization.CultureInfo"] = new(StringComparer.Ordinal) { "get_InvariantCulture()" },
+            ["System.Text.Encoding"] = new(StringComparer.Ordinal) { "get_Unicode() -> System.Text.Encoding", "GetString(System.Byte[],System.Int32,System.Int32) -> System.String" },
+            ["System.Globalization.CultureInfo"] = new(StringComparer.Ordinal) { "get_InvariantCulture() -> System.Globalization.CultureInfo" },
             // HashData is admitted only for already-materialized in-memory bytes. The Stream
             // overload is deliberately excluded: the adapter never legitimately hashes a stream —
             // the workbook is fully bounded in memory before parsing — and a stream-consuming hash
             // API is an IO facade whose safety depends entirely on the delivered object.
-            ["System.Security.Cryptography.SHA256"] = new(StringComparer.Ordinal) { "HashData(System.Byte[])" },
+            ["System.Security.Cryptography.SHA256"] = new(StringComparer.Ordinal) { "HashData(System.Byte[]) -> System.Byte[]" },
             ["System.Runtime.CompilerServices.RuntimeHelpers"] = new(StringComparer.Ordinal)
             {
-                "InitializeArray(System.Array,System.RuntimeFieldHandle)",
-                "EnsureSufficientExecutionStack()",
+                "InitializeArray(System.Array,System.RuntimeFieldHandle) -> System.Void",
+                "EnsureSufficientExecutionStack() -> System.Void",
             },
             // Task`1 is the async SPI result surface, but it is not a passive type: ContinueWith
             // continuations compile fire-and-forget execution that never surfaces in the awaited
             // SPI contract. Only the compiler-required awaiter access is admitted.
-            ["System.Threading.Tasks.Task`1"] = new(StringComparer.Ordinal) { "GetAwaiter()", "ConfigureAwait(System.Boolean)" },
+            ["System.Threading.Tasks.Task`1"] = new(StringComparer.Ordinal) { "GetAwaiter() -> System.Runtime.CompilerServices.TaskAwaiter`1<!0>", "ConfigureAwait(System.Boolean) -> System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1<!0>" },
             ["ExcelDataReader.ExcelReaderFactory"] = new(StringComparer.Ordinal)
             {
-                "CreateBinaryReader(System.IO.Stream)",
-                "CreateBinaryReader(System.IO.Stream,ExcelDataReader.ExcelReaderConfiguration)",
+                "CreateBinaryReader(System.IO.Stream) -> ExcelDataReader.IExcelDataReader",
+                "CreateBinaryReader(System.IO.Stream,ExcelDataReader.ExcelReaderConfiguration) -> ExcelDataReader.IExcelDataReader",
             },
         };
 
@@ -332,10 +333,15 @@ internal static class AdapterMetadataScan
             }
         }
 
-        if (scannedTypePrefix is null && gatewayImplementations.Count != 1)
+        if (scannedTypePrefix is null)
         {
-            violations.Add(
-                $"Expected exactly one implementation of {gatewayInterfaceFullName}, found {gatewayImplementations.Count}: {string.Join(", ", gatewayImplementations)}");
+            var expectedGatewayBoundary = new[] { ProductionGatewayType, ProductionGatewayProxyType };
+            var actualGatewayBoundary = gatewayImplementations.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            if (!actualGatewayBoundary.SequenceEqual(expectedGatewayBoundary.OrderBy(name => name, StringComparer.Ordinal)))
+            {
+                violations.Add(
+                    $"Expected the egress gateway boundary to consist exactly of the network implementation {ProductionGatewayType} and its non-disposable adapter-facing proxy {ProductionGatewayProxyType}; found {gatewayImplementations.Count}: {string.Join(", ", gatewayImplementations)}");
+            }
         }
 
         return violations;
@@ -458,19 +464,50 @@ internal static class AdapterMetadataScan
                     return true;
                 }
 
-                if (ResolveOwnType(implemented.InterfaceType, module, ownTypes) is { } ownInterface
-                    && Visit(ownInterface))
+                if (ResolveInheritanceType(implemented.InterfaceType, module, ownTypes) is { } interfaceDefinition
+                    && Visit(interfaceDefinition))
                 {
                     return true;
                 }
             }
 
             return candidate.BaseType is not null
-                && ResolveOwnType(candidate.BaseType, module, ownTypes) is { } ownBaseType
-                && Visit(ownBaseType);
+                && ResolveInheritanceType(candidate.BaseType, module, ownTypes) is { } baseTypeDefinition
+                && Visit(baseTypeDefinition);
         }
 
         return Visit(type);
+    }
+
+
+    /// <summary>
+    /// Resolves inheritance-chain types even when an intermediate generic base or interface lives in
+    /// another assembly. Hull scanning still covers only own-assembly types; this resolution exists
+    /// solely so an external base cannot hide the fact that a concrete own type implements the SPI.
+    /// </summary>
+    private static TypeDefinition? ResolveInheritanceType(
+        TypeReference reference,
+        ModuleDefinition module,
+        IReadOnlyDictionary<string, TypeDefinition> ownTypes)
+    {
+        if (ResolveOwnType(reference, module, ownTypes) is { } ownType)
+        {
+            return ownType;
+        }
+
+        if (reference is GenericParameter)
+        {
+            return null;
+        }
+
+        try
+        {
+            return reference.GetElementType().Resolve();
+        }
+        catch (AssemblyResolutionException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -799,22 +836,25 @@ internal static class AdapterMetadataScan
     }
 
     private static bool IsSanctioned(TypeDefinition type, IReadOnlyCollection<string> sanctionedTypeFullNames)
+        => sanctionedTypeFullNames.Contains(type.FullName, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Boundary ownership for non-network composition/updater rules. This deliberately does NOT
+    /// trust the forgeable CompilerGenerated attribute: only unspeakable angle-bracket metadata
+    /// names - which hand-written C# cannot declare - are treated as compiler lowering of the
+    /// logical boundary type. Every such type is still scanned; most importantly the network
+    /// rule never inherits this ownership and applies to the exact gateway type only.
+    /// </summary>
+    private static bool IsWithinSanctionedCompilerLowering(TypeDefinition type, IReadOnlyCollection<string> sanctionedTypeFullNames)
     {
-        if (sanctionedTypeFullNames.Contains(type.FullName, StringComparer.Ordinal))
+        if (IsSanctioned(type, sanctionedTypeFullNames))
         {
             return true;
         }
 
-        // Lexical nesting is not a security boundary. Compiler-generated nested machinery (async
-        // state machines, closure display classes) inherits the sanction of its declaring type
-        // because its IL is the compiler's lowering of that sanctioned method body — scanning it
-        // independently would re-flag the identical surface. A HAND-WRITTEN nested type is instead
-        // scanned independently: it is authored code, and inheriting the gateway sanction used to
-        // let a nested type carry its own HttpClient past both the strict scan and the
-        // assembly-wide network backstop (examiner probe, round 5).
         for (var nested = type; nested.DeclaringType is not null; nested = nested.DeclaringType)
         {
-            if (!IsCompilerGeneratedType(nested))
+            if (!nested.Name.Contains('<', StringComparison.Ordinal))
             {
                 return false;
             }
@@ -827,15 +867,6 @@ internal static class AdapterMetadataScan
 
         return false;
     }
-
-    /// <summary>
-    /// Compiler-generated types carry either the CompilerGenerated attribute or an unspeakable
-    /// angle-bracket name that no hand-written C# declaration can produce.
-    /// </summary>
-    private static bool IsCompilerGeneratedType(TypeDefinition type)
-        => type.Name.Contains('<', StringComparison.Ordinal)
-        || type.CustomAttributes.Any(attribute =>
-            attribute.AttributeType.FullName == "System.Runtime.CompilerServices.CompilerGeneratedAttribute");
 
     private static IEnumerable<string> ScanType(TypeDefinition type, string[] sanctionedTypeFullNames, ScanMode mode)
     {
@@ -1058,15 +1089,13 @@ internal static class AdapterMetadataScan
                         break;
                 }
 
-                // System.IDisposable stays positive because in-memory parsing resources (and the
-                // workbook reader contract) legitimately require disposal. The adapter, however,
-                // never legitimately CASTS anything to IDisposable: using-statements on statically
-                // typed resources compile to direct interface callvirt without any cast. The only
-                // reason to cast is retyping a received object — concretely the shared egress
-                // gateway — to destroy infrastructure the adapter does not own. Banning the cast
-                // rather than the interface is precise because the concrete gateway implements
-                // exactly IIssuerEgressGateway and IDisposable; no other cast target can reach its
-                // Dispose at runtime (examiner probe `gateway is IDisposable`, round 5).
+                // Optional defense-in-depth backstop, not the security boundary: adapters receive
+                // the non-disposable IssuerEgressGatewayProxy, so no direct, pattern-based or
+                // generically laundered cast can reach ownership of the real gateway at runtime.
+                // IDisposable itself remains positive because in-memory parsing resources and the
+                // workbook reader contract legitimately require disposal. This IL rule merely keeps
+                // the older direct cast form red as a second line of defense; it is deliberately not
+                // extended into an endless IL-pattern arms race against generic type erasure.
                 if (mode == ScanMode.AdapterStrict
                     && (instruction.OpCode == OpCodes.Castclass || instruction.OpCode == OpCodes.Isinst)
                     && instruction.Operand is TypeReference castTarget
@@ -1217,7 +1246,20 @@ internal static class AdapterMetadataScan
     {
         if (member is MethodReference method)
         {
-            return method.Name + "(" + string.Join(",", method.Parameters.Select(parameter => parameter.ParameterType.FullName)) + ")";
+            // CLR member identity is the definition signature: name, generic arity, parameter
+            // types AND return type. The element method is deliberate - a GenericInstanceMethod
+            // otherwise hides the definition arity behind its instantiation.
+            var definition = method.GetElementMethod();
+            var arity = definition.GenericParameters.Count == 0 ? string.Empty : "`" + definition.GenericParameters.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return definition.Name
+                + arity
+                + "(" + string.Join(",", definition.Parameters.Select(parameter => parameter.ParameterType.FullName)) + ")"
+                + " -> " + definition.ReturnType.FullName;
+        }
+
+        if (member is FieldReference field)
+        {
+            return field.Name + " -> " + field.FieldType.FullName;
         }
 
         return member.Name;
@@ -1306,18 +1348,18 @@ internal static class AdapterMetadataScan
         var typeName = element.FullName;
         var typeNamespace = element.Namespace ?? string.Empty;
 
-        if (IsNetworkReferenceOutsidePassiveInventory(element) && !IsSanctioned(scannedType, NetworkEgressSanctionedTypes))
+        if (IsNetworkReferenceOutsidePassiveInventory(element) && !NetworkEgressSanctionedTypes.Contains(scannedType.FullName, StringComparer.Ordinal))
         {
             return $"network reference '{typeName}' outside the single sanctioned gateway and the passive positive inventory";
         }
 
         if ((typeNamespace == "msTools.Updater" || typeNamespace.StartsWith("msTools.Updater.", StringComparison.Ordinal))
-            && !IsSanctioned(scannedType, UpdaterBoundarySanctionedTypes))
+            && !IsWithinSanctionedCompilerLowering(scannedType, UpdaterBoundarySanctionedTypes))
         {
             return $"updater-library reference '{typeName}' outside the inventoried update orchestration boundary";
         }
 
-        if (typeName == ProductionGatewayType && !IsSanctioned(scannedType, ConcreteGatewayReferenceSanctionedTypes))
+        if (typeName == ProductionGatewayType && !IsWithinSanctionedCompilerLowering(scannedType, ConcreteGatewayReferenceSanctionedTypes))
         {
             return "reference to the concrete gateway implementation outside the composition root";
         }

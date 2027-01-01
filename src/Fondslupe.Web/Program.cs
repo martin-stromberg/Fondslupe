@@ -43,7 +43,9 @@ builder.Services.AddSingleton<DatabaseInitializer>();
 builder.Services.AddSingleton(SnapshotValidationOptions.Load(builder.Configuration));
 builder.Services.AddSingleton<HoldingsSnapshotService>();
 builder.Services.AddSingleton<IFundInitialRetrievalScheduler, DisabledFundInitialRetrievalScheduler>();
-builder.Services.AddSingleton<IIssuerEgressGateway, HttpIssuerEgressGateway>();
+builder.Services.AddSingleton<HttpIssuerEgressGateway>();
+builder.Services.AddSingleton<IIssuerEgressGateway>(provider =>
+    new IssuerEgressGatewayProxy(provider.GetRequiredService<HttpIssuerEgressGateway>()));
 builder.Services.AddSingleton<IIssuerHoldingsAdapter, HsbcHoldingsAdapter>();
 builder.Services.AddSingleton<IssuerAdapterResolver>();
 builder.Services.AddSingleton<IssuerAdapterRetrievalService>();

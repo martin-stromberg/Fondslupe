@@ -36,7 +36,7 @@ public sealed class HttpIssuerEgressGateway : IIssuerEgressGateway, IDisposable
     }
 
     /// <inheritdoc />
-    public async Task<IssuerEgressResponse> GetAsync(Uri url, CancellationToken cancellationToken = default)
+    public Task<IssuerEgressResponse> GetAsync(Uri url, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(url);
         if (!string.Equals(url.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
@@ -49,15 +49,22 @@ public sealed class HttpIssuerEgressGateway : IIssuerEgressGateway, IDisposable
             throw new IssuerEgressException("egress-policy-violation", "Issuer egress URLs must not carry user information.");
         }
 
-        await _serialization.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // Deliberately no async/await implementation: the compiler must not lower the network
+        // implementation into nested state-machine types. The architecture scan can therefore
+        // scan every nested type in the assembly without inheriting any network permission -
+        // a forged nested type carrying its own client is always visible. Issuer retrieval is
+        // a low-frequency, serialized batch operation, so the synchronous network primitive is
+        // a deliberate least-surface trade-off rather than a scalability bottleneck.
+        _serialization.Wait(cancellationToken);
         try
         {
             var stopwatch = Stopwatch.StartNew();
             _logger.LogInformation("Issuer egress started for {EgressHost}{EgressPath}", url.Host, url.AbsolutePath);
             try
             {
-                using var response = await _client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-                var body = await ReadBoundedAsync(response, cancellationToken).ConfigureAwait(false);
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                using var response = _client.Send(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                var body = ReadBounded(response, cancellationToken);
                 stopwatch.Stop();
                 _logger.LogInformation(
                     "Issuer egress completed for {EgressHost}{EgressPath}: status {EgressStatus}, {EgressBytes} bytes in {EgressDurationMs} ms",
@@ -66,7 +73,7 @@ public sealed class HttpIssuerEgressGateway : IIssuerEgressGateway, IDisposable
                     (int)response.StatusCode,
                     body.Length,
                     stopwatch.ElapsedMilliseconds);
-                return new IssuerEgressResponse((int)response.StatusCode, body, response.Content.Headers.ContentType?.MediaType);
+                return Task.FromResult(new IssuerEgressResponse((int)response.StatusCode, body, response.Content.Headers.ContentType?.MediaType));
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -83,14 +90,15 @@ public sealed class HttpIssuerEgressGateway : IIssuerEgressGateway, IDisposable
         }
     }
 
-    private static async Task<byte[]> ReadBoundedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static byte[] ReadBounded(HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var stream = response.Content.ReadAsStream();
         using var memory = new MemoryStream();
         var buffer = new byte[81920];
         while (true)
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = stream.Read(buffer, 0, buffer.Length);
             if (read == 0)
             {
                 break;

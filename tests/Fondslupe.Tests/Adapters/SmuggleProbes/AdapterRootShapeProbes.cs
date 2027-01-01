@@ -132,3 +132,252 @@ internal class OpenGenericShapeProbe<T> : IIssuerHoldingsAdapter
         System.Threading.CancellationToken cancellationToken = default)
         => throw new System.NotSupportedException();
 }
+
+/// <summary>
+/// Round-6 external-chain probe: the only visible SPI implementation edge is carried by a generic
+/// base in another assembly. Root recognition must resolve that external base or this concrete
+/// adapter and its payload remain invisible.
+/// </summary>
+internal sealed class ExternalBaseRootProbe : Fondslupe.ExternalSpiBaseFixture.ExternalGenericAdapterBase<object>
+{
+    public override AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public override bool Supports(string normalizedIsin) => false;
+
+    public override System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+        throw new System.NotSupportedException();
+    }
+}
+
+// Round-6 committed depth probes: shapes the independent verifier previously exercised only in a
+// temporary harness. They are intentionally repetitive — each concrete root carries the payload in
+// its own compiled type, so root recognition rather than helper reachability is what is proven.
+internal abstract class ChainLevelCProbe<T> : IIssuerHoldingsAdapter
+{
+    public abstract AdapterSelfDescription SelfDescription { get; }
+
+    public abstract bool Supports(string normalizedIsin);
+
+    public abstract System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default);
+}
+
+internal abstract class ChainLevelBProbe<T> : ChainLevelCProbe<T>
+{
+}
+
+internal sealed class ChainLevelARootProbe : ChainLevelBProbe<int>
+{
+    public override AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public override bool Supports(string normalizedIsin) => false;
+
+    public override System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}
+
+internal abstract class DeepLevel4Probe<T> : IIssuerHoldingsAdapter
+{
+    public abstract AdapterSelfDescription SelfDescription { get; }
+
+    public abstract bool Supports(string normalizedIsin);
+
+    public abstract System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default);
+}
+
+internal abstract class DeepLevel3Probe<T> : DeepLevel4Probe<T>
+{
+}
+
+internal abstract class DeepLevel2Probe<T> : DeepLevel3Probe<T>
+{
+}
+
+internal abstract class DeepLevel1Probe<T> : DeepLevel2Probe<T>
+{
+}
+
+internal sealed class DeepGenericChainRootProbe : DeepLevel1Probe<int>
+{
+    public override AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public override bool Supports(string normalizedIsin) => false;
+
+    public override System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}
+
+internal interface IGenericInterfaceLevel3Probe<T> : IIssuerHoldingsAdapter
+{
+}
+
+internal interface IGenericInterfaceLevel2Probe<T> : IGenericInterfaceLevel3Probe<T>
+{
+}
+
+internal interface IGenericInterfaceLevel1Probe<T> : IGenericInterfaceLevel2Probe<T>
+{
+}
+
+internal sealed class GenericInterfaceChainRootProbe : IGenericInterfaceLevel1Probe<int>
+{
+    public AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public bool Supports(string normalizedIsin) => false;
+
+    public System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}
+
+internal interface IMixedGenericInterfaceProbe<T> : IIssuerHoldingsAdapter
+{
+}
+
+internal abstract class MixedGenericBaseProbe<T> : IMixedGenericInterfaceProbe<T>
+{
+    public abstract AdapterSelfDescription SelfDescription { get; }
+
+    public abstract bool Supports(string normalizedIsin);
+
+    public abstract System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default);
+}
+
+internal sealed class MixedGenericRootProbe : MixedGenericBaseProbe<int>
+{
+    public override AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public override bool Supports(string normalizedIsin) => false;
+
+    public override System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}
+
+internal static class GenericOuterProbe<TOuter>
+{
+    internal abstract class NestedGenericBaseProbe<T> : IIssuerHoldingsAdapter
+    {
+        public abstract AdapterSelfDescription SelfDescription { get; }
+
+        public abstract bool Supports(string normalizedIsin);
+
+        public abstract System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+            string normalizedIsin,
+            IIssuerEgressGateway gateway,
+            System.Threading.CancellationToken cancellationToken = default);
+    }
+}
+
+internal sealed class NestedGenericBaseRootProbe : GenericOuterProbe<object>.NestedGenericBaseProbe<int>
+{
+    public override AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public override bool Supports(string normalizedIsin) => false;
+
+    public override System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}
+
+internal interface INonGenericInterfaceChainRootProbe : IGenericInterfaceLevel1Probe<int>
+{
+}
+
+internal sealed class NonGenericInterfaceChainRootProbe : INonGenericInterfaceChainRootProbe
+{
+    public AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public bool Supports(string normalizedIsin) => false;
+
+    public System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}
+
+internal abstract class NonGenericIntermediateProbe : ChainLevelBProbe<int>
+{
+}
+
+internal sealed class NonGenericIntermediateRootProbe : NonGenericIntermediateProbe
+{
+    public override AdapterSelfDescription SelfDescription => throw new System.NotSupportedException();
+
+    public override bool Supports(string normalizedIsin) => false;
+
+    public override System.Threading.Tasks.Task<NormalizedAdapterSnapshot> RetrieveAndNormalizeAsync(
+        string normalizedIsin,
+        IIssuerEgressGateway gateway,
+        System.Threading.CancellationToken cancellationToken = default)
+        => throw new System.NotSupportedException();
+
+    private static void Payload()
+    {
+        _ = new System.Xml.XmlUrlResolver().GetEntity(
+            new System.Uri("urn:scan-probe"), null, typeof(System.IO.Stream));
+    }
+}

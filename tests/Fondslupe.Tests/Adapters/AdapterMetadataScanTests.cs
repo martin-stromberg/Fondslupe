@@ -69,6 +69,21 @@ public sealed class AdapterMetadataScanTests
     }
 
     /// <summary>
+    /// Structural compiler-lowering invariant: the sanctioned network implementation must not
+    /// lower network code into nested state machines or closures. Every nested type in the
+    /// assembly is scanned, so reintroducing async/await or lambdas into the gateway turns the
+    /// assembly-wide network proof red instead of silently inheriting the sanction.
+    /// </summary>
+    [Fact]
+    public void ProductionGateway_ContainsNoNestedCompilerLoweringTypes()
+    {
+        using var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(ProductionAssemblyPath());
+        var gateway = assembly.MainModule.GetType("Fondslupe.Web.Adapters.HttpIssuerEgressGateway");
+        Assert.NotNull(gateway);
+        Assert.Empty(gateway.NestedTypes);
+    }
+
+    /// <summary>
     /// The exact round-2 acceptance probe, compiled: the HTTP client is instantiated through a
     /// cross-file global alias — invisible in the using file's text, undetectable for any
     /// source scan, but a plain System.Net.Http reference in metadata.
@@ -269,6 +284,7 @@ public sealed class AdapterMetadataScanTests
             "Fondslupe.Tests.Adapters.SmuggleProbes.MemberControlledUriProbe");
         Assert.Contains(violations, violation =>
             violation.Contains("System.Uri.get_IsFile", StringComparison.Ordinal)
+            && violation.Contains("-> System.Boolean", StringComparison.Ordinal)
             && violation.Contains("non-positive-list member", StringComparison.Ordinal));
     }
 
@@ -308,6 +324,20 @@ public sealed class AdapterMetadataScanTests
             AdapterMetadataScan.PositiveControlledMemberTypeNames);
     }
 
+    /// <summary>Round-6 CLR-signature regression: generic arity and return type are part of member evidence, not just name/parameters.</summary>
+    [Fact]
+    public void Scan_MemberSignatureEvidenceIncludesGenericArityAndReturnType()
+    {
+        var violations = AdapterMetadataScan.ScanSingleType(
+            TestAssemblyPath(),
+            "Fondslupe.Tests.Adapters.SmuggleProbes.GenericMemberSignatureProbe");
+
+        Assert.Contains(violations, violation =>
+            violation.Contains("System.Array.AsReadOnly`1", StringComparison.Ordinal)
+            && violation.Contains(" -> ", StringComparison.Ordinal)
+            && violation.Contains("non-positive-list member", StringComparison.Ordinal));
+    }
+
     /// <summary>Negative control: the legitimate adapter shape scans clean — no over-rejection.</summary>
     [Fact]
     public void Scan_AcceptsLegitimateAdapterShape()
@@ -334,6 +364,15 @@ public sealed class AdapterMetadataScanTests
         Assert.Contains("Fondslupe.Web.Adapters.GenericBaseXmlEgressShapeProbe", roots);
         Assert.Contains("Fondslupe.Web.Adapters.GenericInterfaceXmlEgressShapeProbe", roots);
         Assert.Contains("Fondslupe.Web.Adapters.IndirectSpiXmlFacadeAdapterProbe", roots);
+
+        Assert.Contains("Fondslupe.Web.Adapters.ExternalBaseRootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.ChainLevelARootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.DeepGenericChainRootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.GenericInterfaceChainRootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.MixedGenericRootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.NestedGenericBaseRootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.NonGenericInterfaceChainRootProbe", roots);
+        Assert.Contains("Fondslupe.Web.Adapters.NonGenericIntermediateRootProbe", roots);
 
         // Negative shapes: abstract bases and open generic definitions are not instantiable and
         // must never pose as roots — their concrete derivatives carry them into the hull instead.
@@ -365,6 +404,14 @@ public sealed class AdapterMetadataScanTests
     [InlineData("NonGenericDerivedXmlEgressShapeProbe")]
     [InlineData("GenericBaseXmlEgressShapeProbe")]
     [InlineData("GenericInterfaceXmlEgressShapeProbe")]
+    [InlineData("ExternalBaseRootProbe")]
+    [InlineData("ChainLevelARootProbe")]
+    [InlineData("DeepGenericChainRootProbe")]
+    [InlineData("GenericInterfaceChainRootProbe")]
+    [InlineData("MixedGenericRootProbe")]
+    [InlineData("NestedGenericBaseRootProbe")]
+    [InlineData("NonGenericInterfaceChainRootProbe")]
+    [InlineData("NonGenericIntermediateRootProbe")]
     public void AdapterScan_ScansEveryRootShapePayload(string probeTypeName)
     {
         var violations = AdapterMetadataScan.FindAdapterViolations(
@@ -377,12 +424,12 @@ public sealed class AdapterMetadataScanTests
     }
 
     /// <summary>
-    /// Round-5 nested-sanction regression: a hand-written nested type inside a sanctioned type
-    /// must be scanned independently — lexical nesting is not a security boundary. Before the
-    /// correction the nested type inherited the gateway sanction and its HttpClient passed.
+    /// Round-6 structural nested-type regression: the examiner's exact hand-written nested type
+    /// carries the freely forgeable CompilerGenerated attribute and its own HttpClient. The scan
+    /// must scan the type content instead of trusting the attribute or inheriting any sanction.
     /// </summary>
     [Fact]
-    public void Scan_DoesNotExtendSanctionToHandwrittenNestedTypes()
+    public void Scan_DetectsHandwrittenNestedHttpClientBehindForgedCompilerGeneratedAttribute()
     {
         const string sanctionedProbeParent = "Fondslupe.Tests.Adapters.SmuggleProbes.NestedSanctionGatewayProbe";
         var violations = AdapterMetadataScan.ScanSingleType(
@@ -391,12 +438,26 @@ public sealed class AdapterMetadataScanTests
             sanctionedProbeParent);
 
         Assert.Contains(violations, violation =>
-            violation.Contains("HandwrittenNestedHttpProbe", StringComparison.Ordinal)
+            violation.Contains("ForgedNestedVerificationProbe", StringComparison.Ordinal)
             && violation.Contains("System.Net", StringComparison.Ordinal));
+    }
 
-        // Negative control: the compiler-generated state machine of the sanctioned parent's own
-        // async method is the lowered form of the sanctioned body and must keep its sanction.
-        Assert.DoesNotContain(violations, violation => violation.Contains("FetchInsideSanctionedParentAsync", StringComparison.Ordinal));
+    /// <summary>
+    /// Assembly-wide proof at the exact production gateway metadata name: even though the parent is
+    /// the one sanctioned network location, a forged compiler-generated nested type is scanned and
+    /// its independent HttpClient violates. This is the end-to-end form of the examiner injection.
+    /// </summary>
+    [Fact]
+    public void AssemblyWideScan_DetectsNestedGatewayHttpClientBehindForgedCompilerGeneratedAttribute()
+    {
+        var violations = AdapterMetadataScan.FindAssemblyWideViolations(
+            TestAssemblyPath(),
+            "Fondslupe.Web.Adapters.IIssuerEgressGateway",
+            "Fondslupe.Web.Adapters.HttpIssuerEgressGateway");
+
+        Assert.Contains(violations, violation =>
+            violation.Contains("HttpIssuerEgressGateway/ForgedNestedVerificationProbe", StringComparison.Ordinal)
+            && violation.Contains("System.Net.Http.HttpClient", StringComparison.Ordinal));
     }
 
     /// <summary>Round-5 signature regression: the Stream overload of SHA256.HashData is not part of the reviewed in-memory subset.</summary>

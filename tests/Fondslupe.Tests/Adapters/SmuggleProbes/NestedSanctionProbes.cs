@@ -6,30 +6,20 @@
 
 namespace Fondslupe.Tests.Adapters.SmuggleProbes;
 
-/// <summary>Probe parent playing the sanctioned-gateway role in the nested-sanction regression test.</summary>
+/// <summary>Probe parent playing the exact sanctioned-gateway role in the nested-type regression test.</summary>
 internal static class NestedSanctionGatewayProbe
 {
     /// <summary>
-    /// The examiner's probe shape: a hand-written nested type with its own executable HTTP client.
-    /// Lexical nesting inside a sanctioned type is not a security boundary, so this type must be
-    /// scanned on its own and its System.Net references must violate.
+    /// The examiner's exact round-6 forgery: hand-written code, but with the freely forgeable
+    /// CompilerGenerated attribute. The scan must not use that attribute as a trust decision;
+    /// this nested type is scanned like every other type and its independent HttpClient is red.
     /// </summary>
-    internal sealed class HandwrittenNestedHttpProbe
+    [System.Runtime.CompilerServices.CompilerGenerated]
+    private sealed class ForgedNestedVerificationProbe
     {
-        public object CreateClient()
-            => new HcProbe();
-    }
+        private readonly HcProbe _independentUnscannedClient = new();
 
-    /// <summary>
-    /// Negative control: the compiler-generated async state machine of this method is the lowered
-    /// form of the sanctioned method body itself and must keep sharing the sanction — scanning it
-    /// independently would re-flag the identical surface.
-    /// </summary>
-    public static async System.Threading.Tasks.Task<int> FetchInsideSanctionedParentAsync(System.Uri uri)
-    {
-        using var client = new HcProbe();
-        using var response = await client.GetAsync(uri).ConfigureAwait(false);
-        return (int)response.StatusCode;
+        public object Client => _independentUnscannedClient;
     }
 }
 
