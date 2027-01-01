@@ -1,15 +1,21 @@
 namespace Fondslupe.Web.Holdings;
 
 /// <summary>Machine-readable disclosure of lazy retrieval processing.</summary>
-/// <param name="IssuerRequestTriggered">Whether durable initial-retrieval execution has been triggered for this ISIN. A queued job has not yet reached issuer execution.</param>
+/// <param name="IssuerRequestTriggered">Whether durable initial-retrieval execution has already been claimed for this ISIN. A newly queued job without attempts has not yet reached issuer execution.</param>
 /// <param name="BackgroundJobQueued">Whether a durable background job is currently queued or actively running.</param>
 /// <param name="Mode">Stable processing mode of this API version.</param>
 /// <param name="Message">Consumer-readable explanation without operational secrets.</param>
+/// <param name="NextRetryAtUtc">Durable automatic retry/recovery instant, or null when execution is immediately due or no retry is planned.</param>
+/// <param name="Attempts">Number of durable execution claims of the single job row, including interrupted attempts.</param>
+/// <param name="LastErrorCode">Stable reason of the latest controlled interruption or failure, when one exists.</param>
 public sealed record FundRetrievalDisclosure(
     bool IssuerRequestTriggered,
     bool BackgroundJobQueued,
     string Mode,
-    string Message)
+    string Message,
+    DateTimeOffset? NextRetryAtUtc,
+    int Attempts,
+    string? LastErrorCode)
 {
     /// <summary>Creates the truthful disclosure for the active lazy-loading pipeline.</summary>
     public static FundRetrievalDisclosure LazyInitialRetrieval(FundInitialRetrievalJob? job)
@@ -20,21 +26,35 @@ public sealed record FundRetrievalDisclosure(
                 false,
                 false,
                 "lazy-initial-retrieval",
-                "No initial-retrieval job exists for the current persistent fund state.");
+                "No initial-retrieval job exists for the current persistent fund state.",
+                null,
+                0,
+                null);
         }
 
         var active = job.State is InitialRetrievalJobState.Queued or InitialRetrievalJobState.Running;
-        var executionTriggered = job.State is InitialRetrievalJobState.Running or InitialRetrievalJobState.Succeeded or InitialRetrievalJobState.Failed;
+        var executionTriggered = job.State is not InitialRetrievalJobState.Unsupported && job.Attempts > 0;
         var message = job.State switch
         {
-            InitialRetrievalJobState.Queued => "A durable initial-retrieval job is queued; the HTTP request did not wait for issuer retrieval.",
+            InitialRetrievalJobState.Queued => job.Attempts > 0
+                ? "The same durable initial-retrieval job is queued again after an interrupted or failed attempt; the HTTP request did not wait for issuer retrieval."
+                : "A durable initial-retrieval job is queued; the HTTP request did not wait for issuer retrieval.",
             InitialRetrievalJobState.Running => "The durable initial-retrieval job is actively executing; the HTTP request did not wait for completion.",
             InitialRetrievalJobState.Succeeded => "The durable initial-retrieval job completed; snapshot facts decide the API state.",
-            InitialRetrievalJobState.Failed => "The durable initial-retrieval job failed controlled and is not silently retried.",
+            InitialRetrievalJobState.Failed => job.NextRetryAtUtc is not null
+                ? "The durable initial-retrieval job failed controlled; the next automatic retry is durably scheduled and repeated API reads do not accelerate it."
+                : "The durable initial-retrieval job failed controlled and its documented automatic retry budget is exhausted.",
             InitialRetrievalJobState.Unsupported => "Issuer recognition completed without a supporting adapter; no issuer retrieval is possible.",
             _ => "The durable initial-retrieval job state is unknown.",
         };
-        return new FundRetrievalDisclosure(executionTriggered, active, "lazy-initial-retrieval", message);
+        return new FundRetrievalDisclosure(
+            executionTriggered,
+            active,
+            "lazy-initial-retrieval",
+            message,
+            job.NextRetryAtUtc,
+            job.Attempts,
+            job.LastErrorCode);
     }
 }
 

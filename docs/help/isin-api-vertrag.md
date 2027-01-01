@@ -57,7 +57,10 @@ Form haben:
     "issuerRequestTriggered": false,
     "backgroundJobQueued": true,
     "mode": "lazy-initial-retrieval",
-    "message": "A durable initial-retrieval job is queued; the HTTP request did not wait for issuer retrieval."
+    "message": "A durable initial-retrieval job is queued; the HTTP request did not wait for issuer retrieval.",
+    "nextRetryAtUtc": null,
+    "attempts": 0,
+    "lastErrorCode": null
   },
   "holdingsAvailable": false,
   "latestSnapshot": null,
@@ -151,7 +154,10 @@ Vom Emittenten nicht gelieferte optionale Positionsfelder bleiben `null` und wer
 
 Adapter- und Validierungscodes hinter `initial-retrieval-failed:` sind die stabilen kontrollierten
 Codes der Pipeline, zum Beispiel `egress-timeout`, `invalid-format`, `changed-columns` oder
-`reference-date-too-old`. Terminal fehlgeschlagene Erstabrufe werden nicht implizit erneut ausgeführt.
+`reference-date-too-old`. Ein kontrollierter Fehler erzeugt keinen impliziten Dauerretry pro GET.
+Stattdessen plant dieselbe persistente Auftragszeile höchstens 40 aufeinanderfolgende Versuche mit
+exponentiellem Backoff von einer Stunde bis höchstens einem Tag erneut. Nach Erschöpfung lautet der
+Reason-Code `initial-retrieval-failed:retry-attempts-exhausted`.
 
 ## Grundfelder des Vertrags
 
@@ -163,9 +169,12 @@ Codes der Pipeline, zum Beispiel `egress-timeout`, `invalid-format`, `changed-co
 | `message` | Nicht geheime Erklärung für Betreiber oder Integratoren; nicht als stabiler Maschinenwert verwenden. |
 | `registered` | `true`, nachdem die syntaktisch gültige ISIN persistent als gewünscht registriert wurde. |
 | `evaluatedAtUtc` | UTC-Zeitpunkt der Auswertung persistenter Fakten. |
-| `retrieval.issuerRequestTriggered` | `true` erst, wenn die dauerhafte Ausführung begonnen oder abgeschlossen wurde; bei nur eingereihtem Auftrag `false`. Für `unsupported` ohne möglichen Emittentenabruf ebenfalls `false`. |
+| `retrieval.issuerRequestTriggered` | `true` erst, wenn die dauerhafte Ausführung begonnen oder abgeschlossen wurde; bei einem neu eingereihten Auftrag ohne Attempt `false`. Ein erneut eingereihter Retry/Recovery-Auftrag bleibt `true`, weil bereits ein Versuch durable begonnen hatte. Für `unsupported` ohne möglichen Emittentenabruf ebenfalls `false`. |
 | `retrieval.backgroundJobQueued` | `true`, solange der dauerhafte Auftrag eingereiht oder aktiv ist. |
 | `retrieval.mode` | Stabil `lazy-initial-retrieval`. |
+| `retrieval.nextRetryAtUtc` | Geplanter frühester UTC-Zeitpunkt des nächsten automatischen Wiederanlaufs oder einer verzögerten Crash-Recovery; `null`, wenn die Ausführung sofort fällig ist oder kein Wiederanlauf geplant ist. Wiederholte GET-Anfragen verändern diesen Zeitpunkt nicht. |
+| `retrieval.attempts` | Anzahl durable gestarteter Ausführungsversuche derselben einen Auftragszeile, einschließlich unterbrochener Versuche. |
+| `retrieval.lastErrorCode` | Letzter stabiler kontrollierter Fehler- oder Unterbrechungscode, damit ein erneut eingereihter Versuch nicht als unverbrauchter Erstversuch wirkt. |
 | `holdingsAvailable` | `true` genau dann, wenn ein valider persistenter Holdings-Snapshot existiert; unabhängig davon, ob er frisch oder stale ist. |
 | `latestSnapshot` / `snapshot` | Metadaten eines real persistierten validen Snapshots oder `null`. |
 | `positions` | Nur im Holdings-Endpunkt: reale persistente Positionsdaten oder `null`. |
@@ -192,7 +201,7 @@ ein realer validierter Snapshot existiert, ist `positions` ein Array mit den ges
 | syntaktisch ungültige ISIN oder falsche Prüfziffer | 400 | `error = "INVALID_ISIN"` | keine Registrierung, kein Abrufauftrag |
 | gültige unbekannte ISIN mit bearbeitbarem Emittenten | 200 | zuerst `state = "pending"`, `reasonCode = "initial-retrieval-queued"` | genau ein dauerhafter Erstabruf, HTTP nicht blockierend |
 | gültige ISIN ohne unterstützenden Adapter | 200 | konvergiert zu `state = "unsupported"` | kein Netzabruf, stabiler Endzustand |
-| kontrollierter Adapter-/Validierungsfehler | 200 | `state = "failed"` | kein Partialbestand, keine erfundenen Positionen, kein impliziter Dauerretry |
+| kontrollierter Adapter-/Validierungsfehler | 200 | `state = "failed"` mit `retrieval.nextRetryAtUtc` | kein Partialbestand, keine erfundenen Positionen, kein GET-getriebener Retry; später höchstens täglich plateauierter kontrollierter Wiederanlauf |
 | persistente Datenhaltung kann die Operation nicht abschließen | 503 | `error = "FUND_STORE_UNAVAILABLE"` und kein `state`-Feld | kein vorgetäuschter Fachzustand |
 
 Ein `400 INVALID_ISIN` ist damit eindeutig von einem berechtigt registrierten `200 pending` und von
@@ -206,8 +215,10 @@ Wiederholte oder parallele Anfragen erzeugen daher weder doppelte Registrierunge
 Erstabrufaufträge. Auch ein gleichzeitiger Upgrade-Backfill nutzt dieselbe Datenbank-Unique-Grenze.
 
 Bei einem Prozessneustart werden unterbrochene `running`-Aufträge nicht als verloren oder als neue
-Aufträge behandelt: Dieselbe persistente Auftragszeile wird wieder `queued` und seriell erneut
-ausgeführt. Bereits vor diesem Milestone registrierte, datenlose Fonds im abrufoffenen `pending`-Supportzustand
+Aufträge behandelt. Hat die Pflichtvalidierung vor dem Abbruch bereits eine Verwerfung persistent
+abgelegt, übernimmt die Recovery diesen Endzustand ohne zweiten Emittentenabruf. Andernfalls wird
+dieselbe persistente Auftragszeile wieder `queued`; wiederholte Crash-Neustarts werden mit Backoff
+gebremst und nach fünf unterbrochenen Versuchen mit `crash-recovery-attempts-exhausted` beendet. Bereits vor diesem Milestone registrierte, datenlose Fonds im abrufoffenen `pending`-Supportzustand
 erhalten beim Start genau einen solchen Backfill-Auftrag, sofern sie keinen validen Snapshot besitzen.
 Nicht unterstützte Fonds/Emittenten und künftige administrative Nicht-`pending`-Zustände werden nicht
 eingeordnet; dadurch erbt eine spätere ISIN-Sperrverwaltung keine unbeabsichtigte Emittenten-Netznutzung.

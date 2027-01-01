@@ -110,6 +110,58 @@ netzfreie durable Wahrheitsübergänge; nur das Claimen und Ausführen von Emitt
 Der reale Kill-Test startet zwischen Kill und aktivem Recovery-Lauf zusätzlich einen pausierten Host
 und beweist den Übergang `running` → `queued` derselben einzigen Jobzeile.
 
+
+### 10. Abnahmebefund: Verwerfungs-Crash-Fenster erzeugte einen zweiten Emittentenabruf
+
+Die unabhängige Probe zeigte, dass eine bereits persistente Validierungsverwerfung
+(`reference-date-too-old`) bei einem Crash vor der Job-Terminalmarkierung nicht als Endzustand
+übernommen wurde. Die Recovery requeued den Job und der Worker rief den Adapter erneut auf.
+
+**Korrektur:** `RecoverInterruptedJobs` korreliert jetzt `rejected`-Validierungsereignisse über
+`occurred_utc >= started_utc` mit dem unterbrochenen Versuch. Weil genau eine Jobzeile seriell
+ausgeführt wird, kann ein solches Ereignis nur zu diesem Versuch gehören; ältere vor-Schritt-7-
+Verwerfungen vor dem Jobstart werden ausdrücklich nicht zugeordnet. Bei Treffer wird dieselbe Zeile
+ohne Adapteraufruf und ohne zweites Validierungsereignis als `failed` geschlossen. Der Regressionstest
+`ValidationRejectionCrashWindow_RecoveryAdoptsDurableRejectionWithoutSecondIssuerRequest` baut die
+Prüfer-Probe nach und beweist `adapterCallsAfterRestart = 0`, `attempts = 1` und genau ein
+Validierungsereignis. `HistoricalValidationRejectionBeforeAttemptStart_IsNotMisattributedToRecoveredJob`
+beweist zusätzlich die negative Korrelationsgrenze für Altverwerfungen.
+
+### 11. Abnahmebefund: Terminal `failed` hatte keinen produktiven Wiederanlaufpfad
+
+Die frühere Entscheidung „ewig terminal“ verhinderte zwar GET-Loops, ließ aber eine ISIN nach der
+für monatliche HSBC-Lieferungen normalen Zwischenlage `reference-date-too-old` praktisch dauerhaft
+datenlos.
+
+**Designentscheidung und Korrektur:** Es wurde eine zeitgesteuerte, durable Retry-Kette auf derselben
+eindeutigen Jobzeile implementiert — bewusst nicht GET-getrieben. Kontrollierte Adapter- und
+Validierungsfehler werden nach 1h, 2h, 4h, 8h, 16h und danach höchstens täglich erneut eingeplant.
+Die tägliche Plateau-Kadenz ist an monatlicher Emittentenlieferung ausgerichtet; minütliche Retries
+wären ohne fachlichen Mehrwert Emittentenmissbrauch. Wiederholte GETs verändern den Zeitpunkt nicht.
+Während des Backoffs bleibt die API ehrlich `failed` und disclosure zeigt `nextRetryAtUtc`; erst beim
+tatsächlichen Rearm wird dieselbe Zeile `queued`. Höchstens 40 aufeinanderfolgende kontrollierte
+Fehler überspannen wegen des anfänglich exponentiellen Backoffs mehr als einen monatlichen
+Lieferzyklus; danach endet die Kette ehrlich mit `retry-attempts-exhausted`. Bereits vor dieser
+Korrektur vorhandene `failed`-Jobs ohne Retry-Zeitpunkt werden beim Upgrade einmal wiederaufgenommen.
+Die Tests `ControlledFailure_RearmsAutomaticallyOnlyAfterBackoffAndCanBecomeAvailableWithoutGetLoop`
+und `ValidationRejection_RearmsAfterBackoffWithoutGetAcceleration` beweisen sowohl den späteren
+Erfolgspfad als auch den HSBC-typischen Verwerfungs-Wiederanlauf ohne GET-Beschleunigung.
+`LegacyFailedJobWithoutRetryTimestamp_IsRearmedOnceAtUpgradeBoundary` sichert die einmalige
+Upgrade-Aufnahme alter `failed`-Zeilen ohne dauerhafte Loop-Semantik ab.
+
+### 12. Abnahmebefund: Recovery besaß weder Attempts-Obergrenze noch Backoff
+
+Eine Crash-Neustartschleife konnte `attempts` unbegrenzt erhöhen und denselben Emittentenabruf immer
+wiederholen.
+
+**Korrektur:** Crash-Recoverys werden separat gezählt. Die erste Recovery bleibt aus Verfügbarkeits-
+gründen sofort ausführbar; die zweite bis vierte erhalten 5 Minuten, 15 Minuten beziehungsweise
+1 Stunde Backoff. Die fünfte unterbrochene Ausführung schließt terminal mit
+`crash-recovery-attempts-exhausted` und `retry_exhausted`. Kontrollierte Fehler nutzen die oben
+beschriebene 40er-Kette; `ControlledFailureRetryChain_HasBackoffAndFortyAttemptCeiling` und
+`CrashRecovery_UsesBackoffAndStopsAtFiveInterruptedAttempts` prüfen Grenze, Backoff und dauerhaftes
+Ende ohne erneutes Rearm.
+
 ## Bewertung der Akzeptanzkriterien
 
 | AK | Selbstbewertung |
@@ -128,9 +180,10 @@ und beweist den Übergang `running` → `queued` derselben einzigen Jobzeile.
 1. **Externe HSBC-Lage:** Erreichbarkeit, Bot-Schutz und aktuelle Datei-/Stichtagsfrische können erst
    auf der Testinstanz bewertet werden. Bei veraltetem Stichtag oder geändertem Format ist ein
    kontrollierter `failed`-Zustand das korrekte Ergebnis, kein Produktdefekt.
-2. **Kein Retry-Konzept:** Terminaler `failed` bleibt absichtlich terminal. Das ist für diesen
-   Milestone datenwahrheits- und massenabfragesicher, erfordert aber später ein explizites
-   Wiederanlauf-/Tageslaufkonzept.
+2. **Retry-Erschöpfung ist bewusster Endpunkt:** Nach 40 aufeinanderfolgenden kontrollierten
+   Fehlversuchen oder fünf unterbrochenen Crash-Ausführungen stoppt der automatische Wiederanlauf
+   ehrlich. Das ist eine bewusste Emittenten- und Betriebsschutzgrenze, kein versehentliches
+   Datenlosbleiben nach einer einzelnen normalen HSBC-Zwischenlieferung.
 3. **In-prozess-serialisierter Worker:** Der Worker serialisiert innerhalb eines Prozesses. Die
    SQLite-Unique-Grenze verhindert Jobdubletten, ist aber kein verteilter Scheduler für mehrere
    aktive Anwendungsinstanzen. Das entspricht dem aktuellen Einprozess-/Einzelinstallationsschritt.

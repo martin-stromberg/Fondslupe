@@ -14,7 +14,7 @@ public enum InitialRetrievalJobState
     /// <summary>The retrieval and mandatory validation completed successfully.</summary>
     Succeeded,
 
-    /// <summary>The retrieval or validation failed controlled; the job remains explicitly inspectable and is not silently retried.</summary>
+    /// <summary>The retrieval or validation failed controlled; any retry is explicit, durable, delayed and attempts-bounded.</summary>
     Failed,
 
     /// <summary>Issuer recognition proved that no adapter supports the fund.</summary>
@@ -34,6 +34,10 @@ public enum InitialRetrievalJobState
 /// <param name="LastErrorCode">Stable failure reason code, if failed.</param>
 /// <param name="LastErrorMessage">Controlled failure message without secrets.</param>
 /// <param name="AdapterName">Adapter that executed the retrieval, when resolution reached one.</param>
+/// <param name="NextRetryAtUtc">Earliest automatic retry/recovery time of this job, or null when execution is immediately due or no retry is planned.</param>
+/// <param name="ConsecutiveFailures">Number of consecutive controlled retrieval/validation failures in the current retry chain.</param>
+/// <param name="ConsecutiveCrashRecoveries">Number of consecutive crash recoveries without a controlled outcome.</param>
+/// <param name="RetryExhausted">Whether the documented retry policy has definitively stopped automatic re-arming.</param>
 public sealed record FundInitialRetrievalJob(
     long Id,
     long FundId,
@@ -46,7 +50,11 @@ public sealed record FundInitialRetrievalJob(
     int Attempts,
     string? LastErrorCode,
     string? LastErrorMessage,
-    string? AdapterName);
+    string? AdapterName,
+    DateTimeOffset? NextRetryAtUtc,
+    int ConsecutiveFailures,
+    int ConsecutiveCrashRecoveries,
+    bool RetryExhausted);
 
 /// <summary>Result of the idempotent scheduling boundary.</summary>
 /// <param name="Created">Whether this call created the durable job; false means the pre-existing deduplicated job was retained.</param>
@@ -61,13 +69,23 @@ public sealed record InitialRetrievalOptions
     /// <summary>Gets whether the background worker executes durable jobs. The public production default is true; tests may disable it explicitly.</summary>
     public bool Enabled { get; init; } = true;
 
+    /// <summary>Gets how often the worker checks whether delayed crash recoveries or failed-job retries have become due.</summary>
+    public TimeSpan DueJobPollInterval { get; init; } = TimeSpan.FromMinutes(1);
+
     /// <summary>Loads the worker options from configuration.</summary>
     public static InitialRetrievalOptions Load(IConfiguration? configuration)
     {
         var value = configuration?[Prefix + "Enabled"];
+        var pollMilliseconds = 60_000;
+        if (int.TryParse(configuration?[Prefix + "DueJobPollIntervalMilliseconds"], out var configuredPollMilliseconds))
+        {
+            pollMilliseconds = Math.Clamp(configuredPollMilliseconds, 100, 3_600_000);
+        }
+
         return new InitialRetrievalOptions
         {
             Enabled = !bool.TryParse(value, out var enabled) || enabled,
+            DueJobPollInterval = TimeSpan.FromMilliseconds(pollMilliseconds),
         };
     }
 }

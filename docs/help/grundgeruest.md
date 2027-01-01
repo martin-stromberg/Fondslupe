@@ -47,6 +47,7 @@ außerprozessualen Watchdog.
 | `Fondslupe:SnapshotValidation:ReferenceDataMaximumAgeDays` | maximal zulässiges Kalenderalter des Emittenten-Stichtags | `10` |
 | `Fondslupe:SnapshotValidation:StaleAfterHours` | Stunden ohne erfolgreiche validierte Erneuerung bis `stale` | `72` |
 | `Fondslupe:InitialRetrieval:Enabled` | serielle Ausführung initialer Emittentenabrufe aktiv; `false` pausiert nur die Ausführung ohne durable Jobs zu löschen oder Recovery/Backfill zu verbergen | `true` |
+| `Fondslupe:InitialRetrieval:DueJobPollIntervalMilliseconds` | lokale netzfreie Prüffrequenz für fällige Recovery-/Retry-Zeitpunkte; ändert nicht das fachliche Emittenten-Backoff | `60000` |
 | `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter | `600` |
 
 Die Update-Steuerung ist in diesem Stand bewusst nicht als ungeschützter HTTP-Endpunkt

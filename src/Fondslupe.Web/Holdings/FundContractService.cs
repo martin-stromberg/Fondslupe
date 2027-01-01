@@ -74,9 +74,10 @@ public sealed class FundContractService
         FundInitialRetrievalScheduleResult? schedule = null;
         if (firstSnapshot is null && firstState.State == FundDataState.Pending)
         {
-            // A terminal failed/unsupported job must not be touched again on every read. Only a
-            // truly missing job enters the idempotent scheduling boundary; the unique database key
-            // still owns the parallel race when two readers both observe "missing".
+            // An existing failed/unsupported job row must not be duplicated or retriggered on every
+            // read; any retry belongs exclusively to the worker-owned durable row. Only a truly
+            // missing job enters the idempotent scheduling boundary; the unique database key still
+            // owns the parallel race when two readers both observe "missing".
             var existingJob = _initialRetrievalJobs.GetJob(normalizedIsin);
             if (existingJob is null)
             {
@@ -154,7 +155,7 @@ public sealed class FundContractService
                 FundDataState.Failed,
                 "failed",
                 "initial-retrieval-failed:" + (string.IsNullOrWhiteSpace(job.LastErrorCode) ? "unknown" : job.LastErrorCode),
-                "The initial retrieval failed before a validated snapshot existed: " + (string.IsNullOrWhiteSpace(job.LastErrorMessage) ? "controlled failure without detail" : job.LastErrorMessage)),
+                FailedInitialRetrievalMessage(job)),
             InitialRetrievalJobState.Unsupported => (
                 FundDataState.Unsupported,
                 "unsupported",
@@ -167,6 +168,15 @@ public sealed class FundContractService
                 "The durable retrieval job is marked successful but no validated snapshot exists; refusing to invent holdings data."),
             _ => (FundDataState.Failed, "failed", "initial-retrieval-unknown-job-state", "The durable initial-retrieval job state is invalid; refusing to invent holdings data."),
         };
+    }
+
+    private static string FailedInitialRetrievalMessage(FundInitialRetrievalJob job)
+    {
+        var failure = "The initial retrieval failed before a validated snapshot existed: "
+            + (string.IsNullOrWhiteSpace(job.LastErrorMessage) ? "controlled failure without detail" : job.LastErrorMessage);
+        return job.NextRetryAtUtc is { } nextRetryAtUtc
+            ? failure + $" The next automatic retry is scheduled no earlier than {nextRetryAtUtc:O}; repeated API reads do not accelerate it."
+            : failure + " No further automatic retry is scheduled because the documented retry budget is exhausted or no retryable outcome exists.";
     }
 
     private static FundSnapshotMetadataResponse MapMetadata(StoredSnapshot snapshot, FundValidationMetricsResponse validationMetrics)

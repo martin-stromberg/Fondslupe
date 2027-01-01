@@ -5,11 +5,11 @@
 | Prüfung | Ergebnis |
 |---|---|
 | `dotnet build` der Gesamtlösung | erfolgreich, 0 Warnungen, 0 Fehler |
-| `dotnet test` Debug | **359/359 bestanden**, 0 übersprungen, 0 fehlgeschlagen |
-| `dotnet test` Release | **359/359 bestanden**, 0 übersprungen, 0 fehlgeschlagen |
-| `dotnet test` Release mit XPlat-Code-Coverage | **359/359 bestanden**; Line-Coverage **89,77 %**, Branch-Coverage **78,21 %** |
-| fokussierter API-Vertragstestlauf `FundApiContractTests` | **16/16 bestanden** |
-| Protokollscan des fokussierten API-Vertragstestlaufs | **0** Einträge `HttpIssuerEgressGateway`, **0** Einträge `Issuer egress started`; kein produktiver Emittentennetzaufruf |
+| `dotnet test` Debug | **366/366 bestanden**, 0 übersprungen, 0 fehlgeschlagen |
+| `dotnet test` Release | **366/366 bestanden**, 0 übersprungen, 0 fehlgeschlagen |
+| `dotnet test` Release mit XPlat-Code-Coverage | **366/366 bestanden**; Line-Coverage **90,23 %**, Branch-Coverage **78,16 %** |
+| fokussierter Regressionstestlauf `FundApiContractTests`/`InitialRetrievalJobStoreRetryPolicyTests` | **23/23 bestanden** |
+| Protokollscan des fokussierten Regressionstestlaufs | **0** Einträge `HttpIssuerEgressGateway`, **0** Einträge `Issuer egress started`; kein produktiver Emittentennetzaufruf |
 | `dotnet format --verify-no-changes --no-restore` | erfolgreich, keine Abweichungen |
 | `npm install` | erfolgreich; npm meldet unverändert transitive Audit-Hinweise im Release-Tooling, kein Testfehler |
 | `npm run test:release` | **33/33 bestanden** |
@@ -42,18 +42,78 @@
 
 `AdapterTimeout_ProducesHonestFailedStateWithoutPartialSnapshotOrImplicitRetry`
 
-- Terminalzustand `failed`,
+- ehrlicher Fehlerzustand `failed` mit durablem `nextRetryAtUtc`,
 - Reason-Code `initial-retrieval-failed:egress-timeout`,
 - keine Snapshots, keine Positionen,
-- Wiederholungsaufrufe erzeugen keinen zweiten Abruf.
+- sofortige Wiederholungsaufrufe erzeugen keinen zweiten Abruf und keinen GET-Retry.
 
 ### Fehlerinjektion Validierung
 
 `ValidationRejection_ProducesHonestFailedStateAndKeepsStoreFreeOfPartialData`
 
-- Terminalzustand `failed` mit Validierungscode,
+- ehrlicher Fehlerzustand `failed` mit Validierungscode und späterem durablem Wiederanlaufzeitpunkt,
 - kein Partialbestand in `fund_snapshots`/`snapshot_positions`,
 - Ablehnungsereignis bleibt auditierbar.
+
+
+### Abnahme-Regression B1: Verwerfungs-Crash-Fenster ohne Zweitabruf
+
+`ValidationRejectionCrashWindow_RecoveryAdoptsDurableRejectionWithoutSecondIssuerRequest`
+
+- reale Adapter-/Validierungskette erzeugt zuerst genau ein `rejected`-Ereignis mit
+  `reference-date-too-old`, während dieselbe Jobzeile durable `running` bleibt,
+- simulierter Prozesswechsel vor `MarkFailed`,
+- Recovery übernimmt das persistierte Verwerfungsereignis als `failed`,
+- null Gateway-Aufrufe nach dem Neustart, Attempts bleiben 1, kein zweites Validierungsereignis,
+  kein Snapshot,
+- API bleibt ehrlich `failed:reference-date-too-old` und zeigt den späteren `nextRetryAtUtc`.
+
+`HistoricalValidationRejectionBeforeAttemptStart_IsNotMisattributedToRecoveredJob`
+
+- eine vor Jobstart erzeugte historische Verwerfung wird nicht dem späteren Versuch zugeordnet,
+- Recovery requeued in diesem Negativfall statt falsch terminal zu schließen.
+
+### Abnahme-Regression B2: kontrollierter Wiederanlauf ohne GET-Loop
+
+`ControlledFailure_RearmsAutomaticallyOnlyAfterBackoffAndCanBecomeAvailableWithoutGetLoop`
+
+- erster Adapter-Timeout wird `failed` mit persistentem `nextRetryAtUtc`,
+- 20 wiederholte Status-/Holdings-GETs erzeugen keinen zweiten Gateway-Aufruf und verändern das
+  Backoff nicht,
+- nach Ablauf der ersten Backoff-Stunde führt der Worker denselben Job automatisch erneut aus,
+- nach simulierter Quellverbesserung wird derselbe eine Jobdatensatz mit Attempts = 2 `succeeded`
+  und die API `available`.
+
+`ValidationRejection_RearmsAfterBackoffWithoutGetAcceleration`
+
+- HSBC-typische `reference-date-too-old`-Verwerfung bleibt zunächst `failed`,
+- zehn wiederholte GETs erzeugen keinen zweiten Abruf,
+- nach einer Stunde erfolgt genau ein kontrollierter zweiter Versuch; die erneute Verwerfung zählt
+  `consecutive_failures = 2` und erzeugt weiterhin keinen Datenbestand.
+
+`LegacyFailedJobWithoutRetryTimestamp_IsRearmedOnceAtUpgradeBoundary`
+
+- eine vor der Retry-Migration entstandene `failed`-Zeile ohne `next_retry_at_utc` wird einmal
+  kontrolliert wieder `queued`,
+- es entsteht keine zweite Jobzeile und ohne neuen kontrollierten Fehler kein automatischer
+  Dauerloop.
+
+### Abnahme-Regression B3: Attempts- und Crash-Recovery-Begrenzung
+
+`ControlledFailureRetryChain_HasBackoffAndFortyAttemptCeiling`
+
+- erste Retry-Abstände 1h und 2h sind durable sichtbar,
+- vor Fälligkeit wird nicht re-armed,
+- bei 40 aufeinanderfolgenden kontrollierten Fehlern ist `retry_exhausted` gesetzt,
+  `next_retry_at_utc` leer und auch nach einem simulierten Jahr erfolgt kein automatischer Neustart.
+
+`CrashRecovery_UsesBackoffAndStopsAtFiveInterruptedAttempts`
+
+- erste Crash-Recovery bleibt sofort,
+- zweite Recovery ist vor Ablauf von fünf Minuten nicht claimbar,
+- weitere Recoverys werden gestaffelt verzögert,
+- die fünfte unterbrochene Ausführung endet mit `crash-recovery-attempts-exhausted`,
+  Attempts bleiben bei 5, kein Claim und kein späteres Rearm mehr.
 
 ### Nicht unterstützter Emittent (AK 7.4)
 

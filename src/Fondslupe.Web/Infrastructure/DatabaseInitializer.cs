@@ -284,6 +284,19 @@ public sealed class DatabaseInitializer
                 CREATE INDEX IF NOT EXISTS ix_fund_initial_retrieval_jobs_state
                     ON fund_initial_retrieval_jobs (state, id);
                 """),
+            (6, "0006-initial-retrieval-retry-policy", """
+                ALTER TABLE fund_initial_retrieval_jobs
+                    ADD COLUMN next_retry_at_utc TEXT NULL;
+                ALTER TABLE fund_initial_retrieval_jobs
+                    ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0);
+                ALTER TABLE fund_initial_retrieval_jobs
+                    ADD COLUMN consecutive_crash_recoveries INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_crash_recoveries >= 0);
+                ALTER TABLE fund_initial_retrieval_jobs
+                    ADD COLUMN retry_exhausted INTEGER NOT NULL DEFAULT 0 CHECK (retry_exhausted IN (0, 1));
+
+                CREATE INDEX IF NOT EXISTS ix_fund_initial_retrieval_jobs_retry_due
+                    ON fund_initial_retrieval_jobs (state, retry_exhausted, next_retry_at_utc);
+                """),
         };
 
         foreach (var migration in migrations)

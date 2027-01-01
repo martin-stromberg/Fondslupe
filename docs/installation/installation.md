@@ -282,6 +282,7 @@ sind im Code oder in diesem Repository fest einprogrammiert.
 | `Fondslupe:SnapshotValidation:ReferenceDataMaximumAgeDays` | maximales Kalenderalter des Emittenten-Stichtags bei der Snapshot-Validierung | `10` |
 | `Fondslupe:SnapshotValidation:StaleAfterHours` | Stunden ohne erfolgreichen validierten Erneuerungslauf bis zum Zustand `stale` | `72` |
 | `Fondslupe:InitialRetrieval:Enabled` | aktiviert die serielle Ausführung deduplizierter initialer Emittentenabrufe; `false` ist eine bewusste Betriebspause und lässt durable Jobs eingereiht | `true` |
+| `Fondslupe:InitialRetrieval:DueJobPollIntervalMilliseconds` | lokale netzfreie Prüffrequenz für fällige Recovery-/Retry-Zeitpunkte; ändert nicht das fachliche Emittenten-Backoff | `60000` |
 | `AutoUpdate:HealthTimeoutSeconds` | msTools-Schutzfenster für Installationsstatus und Lock-Alter; bewusst oberhalb des begrenzten Health-/Backend-Wartefensters mit Reserve für den rollbacksicheren Austausch | `600` |
 
 Die Snapshot-Validierungsschwellen steuern die Pflichtvalidierung jedes Emittentenimports.

@@ -11,10 +11,13 @@ Schritt 7 besteht aus vier klar getrennten Verantwortlichkeiten:
    - löst bei Datenlosigkeit den Lazy-Erstabruf aus,
    - liest anschließend ausschließlich persistente Fakten und bildet sie auf den API-Vertrag ab.
 
-2. **Durable Job-Schicht** (`FundInitialRetrievalJobStore`, Migration `0005-initial-retrieval-jobs`)
+2. **Durable Job-Schicht** (`FundInitialRetrievalJobStore`, Migrationen `0005-initial-retrieval-jobs`
+   und `0006-initial-retrieval-retry-policy`)
    - persistente Tabelle `fund_initial_retrieval_jobs`,
    - `fund_id` eindeutig und damit letzte Deduplizierungsgrenze,
    - Zustände `queued`, `running`, `succeeded`, `failed`, `unsupported`,
+   - durable Retry-Wahrheiten (`next_retry_at_utc`, `consecutive_failures`,
+     `consecutive_crash_recoveries`, `retry_exhausted`),
    - atomisches Claimen, Terminalmarkierung, Recovery und Upgrade-Backfill.
 
 3. **Scheduling/Worker-Schicht** (`FundInitialRetrievalScheduler`, `InitialFundRetrievalHostedService`)
@@ -60,13 +63,40 @@ zusätzlich prozessweit. Lazy Loading kann daher selbst bei vielen gleichzeitig 
 parallele Massenabfrage beim Emittenten erzeugen. Der Durchsatz wird bewusst zugunsten der
 Emittenten- und Betriebswahrheit begrenzt.
 
-### Kein implizites Retry terminaler fachlicher Fehler
+### Kontrollierter Wiederanlauf statt GET-Loop oder dauerhafter Datenlosigkeit
 
-`failed` ist ein ehrlicher Endzustand des initialen Lazy-Abrufs. Ein Adapter-Timeout, ein
-Formatfehler oder eine Validierungsablehnung erzeugt keinen dauerhaften automatischen Retry-Sturm.
-Ein Neustart recovered nur nichtterminal unterbrochene `running`-Jobs. Diese Entscheidung verhindert
-sowohl Massenabfragen als auch das kaschierte Wiederholen fehlerhafter Emittentenformate. Ein
-späterer Tageslauf oder ein explizites operatives Wiederanlaufkonzept ist ein eigener Schritt.
+`failed` bleibt der ehrliche Beobachtungszustand einer gescheiterten Ausführung, ist aber nicht mehr
+automatisch das Ende jeder produktiven Wiederanlaufmöglichkeit. Die Korrektur der Abnahmeabweichung
+wählt eine **zeitgesteuerte, durable und attempts-begrenzte Wiederanlaufsemantik**:
+
+1. Ein kontrollierter Adapter- oder Validierungsfehler plant denselben eindeutigen Jobdatensatz mit
+   `next_retry_at_utc` erneut. Es entsteht niemals eine zweite Jobzeile.
+2. Das Backoff beginnt bei einer Stunde und verdoppelt sich bis zur Obergrenze von 24 Stunden
+   (1h, 2h, 4h, 8h, 16h, danach täglich). Die tägliche Plateau-Kadenz ist bewusst an der
+   Betriebsrealität der Emittentenlieferung ausgerichtet: HSBC aktualisiert erfahrungsgemäß etwa
+   monatlich; tägliches erneutes Prüfen findet eine neue Lieferung zeitnah, während minütliche
+   Wiederholungen keine zusätzliche fachliche Information brächten und den Emittenten unnötig
+   belasteten.
+3. Höchstens 40 aufeinanderfolgende kontrollierte Fehlausführungen bilden eine Retry-Kette. Wegen des
+   anfänglich exponentiellen Backoffs überspannt diese Grenze mehr als einen monatlichen
+   Lieferzyklus. Danach wird `retry_exhausted` gesetzt, kein neuer Versuch mehr geplant und der
+   Reason-Code `retry-attempts-exhausted` mit dem letzten Fachfehler im kontrollierten Meldungstext
+   ausgegeben. Ein Erfolg beendet den initialen Job ohnehin terminal; Crash- und kontrollierte
+   Fehlerzähler sind getrennt.
+4. GET-Anfragen armen niemals selbst erneut. Sie können daher beliebig oft wiederholt werden, ohne
+   das Backoff zu beschleunigen oder einen Emittenten-Loop zu erzeugen. Der Worker prüft stattdessen
+   zeitgesteuert durable fällige Retry-Zeitpunkte. Diese Wahl passt zur Lazy-Semantik: Die erste
+   berechtigte Anfrage hat die ISIN als gewünschten Datenbestand registriert; danach ist der kontrollierte
+   Wiederanlauf eine Betriebsaufgabe des Produkts und keine clientseitige Wiederholungspflicht.
+5. Während des Backoffs bleibt die API ehrlich `failed` und disclosure zeigt `nextRetryAtUtc`.
+   Erst wenn der Zeitpunkt erreicht ist und dieselbe Zeile wieder `queued` wird, darf die API
+   `pending` melden, weil dann tatsächlich eine neue Ausführung durable eingeplant ist. Dies ist kein
+   stilles Zurückspringen: Der Verlauf bleibt über Attempts, Fehlerzähler und den Fehlergrund sichtbar.
+
+`unsupported` bleibt davon vollständig ausgenommen, weil fehlende Emittentenunterstützung keine
+transiente Quelllage ist. Bereits vor dieser Korrektur terminal fehlgeschlagene Jobs besitzen keinen
+Retry-Zeitpunkt; sie werden beim Upgrade einmal kontrolliert wiederaufgenommen, damit die reale
+bestehende HSBC-Registrierung nicht durch die alte Designlücke dauerhaft datenlos bleibt.
 
 ### API liest nach Scheduling erneut persistente Fakten
 
@@ -110,18 +140,36 @@ normale Lazy-Neuregistrierung.
 
 Beim Worker-Start:
 
-1. `running` → `queued` derselben Zeile mit kontrolliertem Fehlerhinweis
-   `process-restart-during-retrieval`; die Attempts bleiben erhalten und dokumentieren die
-   Wiederholung desselben Jobs.
-2. Backfill: Registrierte Fonds im ausdrücklich abrufoffenen `pending`-Supportzustand ohne Snapshot
+1. Für jeden unterbrochenen `running`-Job prüft die Recovery zuerst das append-only
+   Validierungsjournal. Ein `rejected`-Ereignis zählt nur dann als Ergebnis dieses Versuchs, wenn
+   `occurred_utc >= started_utc` desselben durable Versuchs liegt. Weil genau eine Jobzeile seriell
+   ausgeführt wird, ist diese Zeit-/Zustandskorrelation eindeutig; vor dem Jobstart liegende
+   Altverwerfungen (insbesondere vor-Schritt-7-Ereignisse) werden nicht fälschlich dem Versuch
+   zugeordnet. Eine so korrelierte Verwerfung ist bereits ein persistentes terminales Fachergebnis:
+   Die Recovery übernimmt sie als `failed` **ohne erneuten Adapteraufruf** und ohne ein zweites
+   Validierungsereignis. Erst die spätere, zeitlich gedrosselte neue Retry-Kette darf wieder zum
+   Emittenten gehen.
+2. Liegt kein solches Ergebnis vor, war der Abbruch vor einem kontrollierten Ausgang. Dann wird
+   `running` → `queued` derselben Zeile mit `process-restart-during-retrieval` überführt. Die erste
+   Crash-Recovery bleibt sofort ausführbar, damit ein einzelner Prozessabbruch die Erstbeschaffung
+   nicht unnötig verzögert. Wiederholte Crash-Generationen erhalten Backoff: nach der zweiten
+   Recovery 5 Minuten, nach der dritten 15 Minuten, nach der vierten 1 Stunde. Die fünfte
+   unterbrochene Ausführung markiert denselben Job terminal als `failed` mit
+   `crash-recovery-attempts-exhausted` und `retry_exhausted`. Damit kann eine Dienst-/IIS-
+   Neustartschleife keine unbegrenzte Emittentenlast erzeugen; ein kontrolliertes Adapter- oder
+   Validierungsergebnis beendet die Crash-Zählung, weil der Prozess eben nicht vor jedem
+   kontrollierten Ausgang abgestürzt ist.
+3. Backfill: Registrierte Fonds im ausdrücklich abrufoffenen `pending`-Supportzustand ohne Snapshot
    und ohne Job erhalten eine queued Zeile. Persistente `unsupported`-Fonds/Emittenten sowie
    zukünftige nicht-pending administrative Zustände bleiben ausgeschlossen; damit erbt eine spätere
    ISIN-Sperre keine unbeabsichtigte Netznutzung. `ON CONFLICT(fund_id) DO NOTHING` verhindert
    Rennen mit einer gleichzeitigen Lazy-Anfrage.
-3. Danach arbeitet der Worker die älteste queued Zeile seriell ab. Vor einem Emittentenabruf
+4. Danach arbeitet der Worker die älteste fällige queued Zeile seriell ab. Vor einem Emittentenabruf
    prüft er erneut, ob inzwischen bereits ein valider Snapshot existiert. In diesem Fall wird der
    Job ohne zweiten Netzabruf geschlossen; das deckt insbesondere das Crash-Fenster zwischen
-   erfolgreicher Snapshot-Persistenz und Terminalmarkierung des Jobs ab.
+   erfolgreicher Snapshot-Persistenz und Terminalmarkierung des Jobs ab. Noch nicht fällige
+   Recovery-Zeitpunkte werden nicht geclaimt; der Worker prüft Fälligkeit periodisch ohne externe
+   Netznutzung.
 
 Recovery und Backfill sind lokale Datenbankübergänge und laufen vor dem ersten asynchronen Yield
 des Workers. Dadurch meldet ein neu startender Host keine veraltete `running`-Zeile als noch aktive
@@ -139,10 +187,12 @@ zweite Jobzeile.
 Ausführung. Die Optionsinstanz wird lazy aus der finalen `IConfiguration` aufgebaut, damit Testhost-
 Konfigurationen zuverlässig greifen. Produktiv ist die Ausführung standardmäßig aktiv. Die Pause
 unterdrückt weder Recovery noch Upgrade-Backfill, weil beides lokale durable Wahrheitsübergänge ohne
-Netznutzung sind; sie verhindert ausschließlich das Claimen/Ausführen von Emittentenarbeit. Tests
-nutzen standardmäßig eine pausierte Ausführung und aktivieren sie nur zusammen mit einem Fixture-
-Gateway. Dadurch ist ein versehentlicher realer Netzabruf in netzunabhängigen Tests strukturell
-ausgeschlossen.
+Netznutzung sind; sie verhindert ausschließlich das Claimen/Ausführen von Emittentenarbeit.
+`Fondslupe:InitialRetrieval:DueJobPollIntervalMilliseconds` steuert nur die netzfreie lokale
+Fälligkeitsprüfung des Workers (Standard 60000 ms, technisch begrenzt auf 100 ms bis 1 h), nicht das
+fachliche Emittenten-Backoff. Tests nutzen standardmäßig eine pausierte Ausführung und aktivieren sie
+nur zusammen mit einem Fixture-Gateway. Dadurch ist ein versehentlicher realer Netzabruf in
+netzunabhängigen Tests strukturell ausgeschlossen.
 
 ## Vertragserweiterung
 
@@ -156,7 +206,11 @@ Status- und Holdings-Antworten enthalten zusätzlich:
 
 Der Modus der Retrieval-Disclosure ist stabil `lazy-initial-retrieval`.
 `issuerRequestTriggered` ist erst true, wenn die Ausführung tatsächlich begonnen oder abgeschlossen
-wurde; ein nur queued Job behauptet keinen Emittentenabruf.
+wurde; ein neu queued Job ohne Attempt behauptet keinen Emittentenabruf. Bei einem kontrollierten
+Fehler mit geplantem Wiederanlauf enthält die Disclosure zusätzlich `nextRetryAtUtc`; dasselbe Feld
+dokumentiert auch eine verzögerte Crash-Recovery. `null` bei `failed` bedeutet ehrlich, dass der
+dokumentierte automatische Retry-Haushalt erschöpft ist oder kein Retry existiert. `attempts` und `lastErrorCode` bleiben ebenfalls sichtbar, damit ein erneut
+eingereihter Versuch nicht als unverbrauchter Erstversuch wirkt.
 
 ## Sicherheits- und Architekturgrenzen
 
@@ -173,6 +227,5 @@ wurde; ein nur queued Job behauptet keinen Emittentenabruf.
 - Mehrere gleichzeitig deployed Anwendungsprozesse mit derselben SQLite-Datei sind nicht das
   Zielbetriebsmodell. Die Unique- und Transaktionsgrenzen verhindern Dubletten auch dann weitgehend,
   aber die Worker-Serialisierung ist pro Prozess und kein verteilter Scheduler.
-- Ein terminaler `failed`-Erstabruf benötigt eine spätere fachliche Wiederanlaufentscheidung.
 - Die reale HSBC-Erreichbarkeit und Bot-Schutz-Lage kann erst auf der Testinstanz nach Merge bewertet
   werden.

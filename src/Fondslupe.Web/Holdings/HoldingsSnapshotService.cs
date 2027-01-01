@@ -208,6 +208,52 @@ public sealed class HoldingsSnapshotService
         return events;
     }
 
+    /// <summary>Returns the newest rejected validation event of an ISIN at or after a durable job-attempt start.</summary>
+    /// <remarks>
+    /// The lower-bound comparison is part of the attempt correlation: validation events that predate
+    /// the current durable job attempt — including pre-lazy-loading historical rejections — must never
+    /// be interpreted as the result of that attempt. Because one job row is executed serially, a rejection
+    /// at or after the running attempt's start can only belong to that attempt.
+    /// </remarks>
+    public SnapshotValidationEventRecord? GetLatestRejectedValidationEventSince(string isin, DateTimeOffset sinceUtc)
+    {
+        using var connection = _database.OpenConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT e.id, e.occurred_utc, f.isin, e.source_key, e.source_url, e.coverage_kind, e.coverage_profile,
+                   e.issuer_reference_date, e.outcome, e.violation_code, e.message, e.metrics_json, e.snapshot_id
+            FROM snapshot_validation_events e
+            JOIN funds f ON f.id = e.fund_id
+            WHERE f.isin = $isin COLLATE NOCASE
+              AND e.outcome = 'rejected'
+              AND e.occurred_utc >= $sinceUtc
+            ORDER BY e.id DESC
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$isin", NormalizeIsin(isin));
+        command.Parameters.AddWithValue("$sinceUtc", sinceUtc.ToString("O", CultureInfo.InvariantCulture));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        return new SnapshotValidationEventRecord(
+            reader.GetInt64(0),
+            ParseUtc(reader.GetString(1)),
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.GetString(4),
+            SnapshotCoverage.FromStorage(reader.GetString(5), reader.GetString(6)),
+            reader.IsDBNull(7) ? null : DateOnly.ParseExact(reader.GetString(7), "yyyy-MM-dd", CultureInfo.InvariantCulture),
+            reader.GetString(8),
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.GetString(10),
+            reader.GetString(11),
+            reader.IsDBNull(12) ? null : reader.GetInt64(12));
+    }
+
     /// <summary>Returns the newest accepted validation event belonging to one persisted snapshot.</summary>
     public SnapshotValidationEventRecord? GetAcceptedValidationEventForSnapshot(long snapshotId)
     {

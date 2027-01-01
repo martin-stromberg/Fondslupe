@@ -61,7 +61,8 @@ public sealed class FundInitialRetrievalScheduler : IFundInitialRetrievalSchedul
 /// Single serialized background worker for initial retrievals. It recovers interrupted running
 /// jobs at startup, backfills pre-lazy registrations exactly once through the durable unique key,
 /// then executes queued jobs one at a time. The worker never creates additional issuer parallel
-/// work and never retries a terminal failure implicitly.
+/// work; retries are exclusively the durable, time-delayed and attempts-bounded policy transitions
+/// of the single job row, never an implicit per-request retry.
 /// </summary>
 public sealed class InitialFundRetrievalHostedService : BackgroundService
 {
@@ -92,18 +93,20 @@ public sealed class InitialFundRetrievalHostedService : BackgroundService
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Recovery/backfill are local database transitions and deliberately run even when execution
-        // is paused: a newly serving host must neither report a stale durable running row as if the
-        // crashed worker were still executing nor hide the durable upgrade backlog. The disabled
+        // Recovery/backfill/due re-arming are local database transitions and deliberately run even
+        // when execution is paused: a newly serving host must neither report a stale durable running
+        // row as if the crashed worker were still executing nor hide durable queue facts. The disabled
         // option only pauses issuer execution below; it never deletes or falsifies queue facts.
         var recovered = _jobs.RecoverInterruptedJobs();
         var backfilled = _jobs.EnqueueMissingJobsForRegisteredFunds();
-        if (recovered > 0 || backfilled > 0)
+        var rearmedAtStartup = _jobs.RearmDueFailedJobs();
+        if (recovered > 0 || backfilled > 0 || rearmedAtStartup > 0)
         {
             _logger.LogInformation(
-                "Initial fund retrieval startup recovered {RecoveredJobs} interrupted jobs and backfilled {BackfilledJobs} pre-existing registrations.",
+                "Initial fund retrieval startup recovered {RecoveredJobs} interrupted jobs, backfilled {BackfilledJobs} pre-existing registrations and re-armed {RearmedJobs} due failed jobs.",
                 recovered,
-                backfilled);
+                backfilled,
+                rearmedAtStartup);
         }
 
         if (!_options.Enabled)
@@ -121,12 +124,18 @@ public sealed class InitialFundRetrievalHostedService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var rearmed = _jobs.RearmDueFailedJobs();
+            if (rearmed > 0)
+            {
+                _logger.LogInformation("Initial fund retrieval re-armed {RearmedJobs} failed jobs whose controlled backoff had elapsed.", rearmed);
+            }
+
             var job = _jobs.ClaimNextQueued();
             if (job is null)
             {
                 try
                 {
-                    await _scheduler.WaitForWakeupAsync(stoppingToken).ConfigureAwait(false);
+                    await WaitForWakeupOrDueScanAsync(stoppingToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -147,6 +156,22 @@ public sealed class InitialFundRetrievalHostedService : BackgroundService
             }
 
             await ExecuteJobAsync(job, stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WaitForWakeupOrDueScanAsync(CancellationToken stoppingToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        timeout.CancelAfter(_options.DueJobPollInterval);
+        try
+        {
+            await _scheduler.WaitForWakeupAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+        {
+            // The poll deadline is intentionally reached even without a producer wakeup: delayed
+            // crash recoveries and failed-job retry timestamps are database facts and must become
+            // due without requiring any further API request.
         }
     }
 

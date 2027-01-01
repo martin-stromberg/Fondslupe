@@ -218,6 +218,145 @@ public sealed class FundApiContractTests
     }
 
     [Fact]
+    public async Task ValidationRejectionCrashWindow_RecoveryAdoptsDurableRejectionWithoutSecondIssuerRequest()
+    {
+        var sharedDataDirectory = NewSharedDataDirectory();
+        try
+        {
+            var clock = new ControlledTimeProvider(CaptureDate);
+            string token;
+            using (var firstHost = CreateHost(enableRetrieval: false, gateway: CountingEgressGateway.ReturningFixture(AdapterFixture.GoldenFile), clock: clock, dataDirectory: sharedDataDirectory))
+            {
+                token = firstHost.Clients.CreateClient("reader", [ClientScopes.DataRead]).Token;
+                var jobs = firstHost.Factory.Services.GetRequiredService<FundInitialRetrievalJobStore>();
+                jobs.EnsureJob(ValidIsin);
+                var claimed = jobs.ClaimNextQueued();
+                Assert.NotNull(claimed);
+                Assert.Equal(InitialRetrievalJobState.Running, claimed.State);
+                Assert.Equal(1, claimed.Attempts);
+
+                // Execute the real adapter/validation path exactly up to the crash boundary: the
+                // rejection event is committed, but the worker dies before MarkFailed can close the job.
+                var retrieval = firstHost.Factory.Services.GetRequiredService<IssuerAdapterRetrievalService>();
+                var result = await retrieval.RetrieveOnceAsync(ValidIsin);
+                Assert.Equal(AdapterRetrievalOutcome.ValidationRejected, result.Outcome);
+                Assert.Equal("reference-date-too-old", result.ErrorCode);
+                Assert.Equal("running", ScalarText(sharedDataDirectory, "SELECT state FROM fund_initial_retrieval_jobs"));
+                Assert.Equal(1, CountRows(sharedDataDirectory, "snapshot_validation_events"));
+            }
+
+            var restartedGateway = CountingEgressGateway.ReturningFixture(AdapterFixture.GoldenFile);
+            using var secondHost = CreateHost(enableRetrieval: true, gateway: restartedGateway, clock: clock, dataDirectory: sharedDataDirectory);
+            await WaitUntilAsync(
+                () => ScalarText(sharedDataDirectory, "SELECT state FROM fund_initial_retrieval_jobs") == "failed",
+                "recovery did not adopt the already persisted terminal validation rejection");
+
+            Assert.Equal(0, restartedGateway.CallCount);
+            Assert.Equal("1", ScalarText(sharedDataDirectory, "SELECT attempts FROM fund_initial_retrieval_jobs"));
+            Assert.Equal(1, CountRows(sharedDataDirectory, "snapshot_validation_events"));
+            Assert.Equal(0, CountRows(sharedDataDirectory, "fund_snapshots"));
+
+            using var http = secondHost.Factory.CreateClient();
+            var response = await SendGet(http, token, $"/api/funds/{ValidIsin}/status");
+            var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+            Assert.Equal("failed", json.GetProperty("state").GetString());
+            Assert.Equal("initial-retrieval-failed:reference-date-too-old", json.GetProperty("reasonCode").GetString());
+            Assert.NotEqual(JsonValueKind.Null, json.GetProperty("retrieval").GetProperty("nextRetryAtUtc").ValueKind);
+        }
+        finally
+        {
+            DeleteDirectory(sharedDataDirectory);
+        }
+    }
+
+    [Fact]
+    public async Task ControlledFailure_RearmsAutomaticallyOnlyAfterBackoffAndCanBecomeAvailableWithoutGetLoop()
+    {
+        var clock = new ControlledTimeProvider(FreshTime);
+        var fixtureBytes = AdapterFixture.Load(AdapterFixture.GoldenFile);
+        var behaviorCalls = 0;
+        var gateway = new CountingEgressGateway(_ =>
+        {
+            behaviorCalls++;
+            if (behaviorCalls == 1)
+            {
+                throw new IssuerEgressException("egress-timeout", "controlled timeout");
+            }
+
+            return Task.FromResult(new IssuerEgressResponse(200, fixtureBytes, "application/xls"));
+        });
+        using var host = CreateHost(enableRetrieval: true, gateway: gateway, clock: clock);
+        var provisioned = host.Clients.CreateClient("reader", [ClientScopes.DataRead]);
+        using var http = host.Factory.CreateClient();
+
+        await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+        await WaitUntilAsync(
+            () => ScalarText(host.DataDirectory, "SELECT state FROM fund_initial_retrieval_jobs") == "failed",
+            "the first controlled adapter failure did not reach the failed state");
+
+        var failedResponse = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+        var failedJson = JsonDocument.Parse(await failedResponse.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("failed", failedJson.GetProperty("state").GetString());
+        Assert.NotEqual(JsonValueKind.Null, failedJson.GetProperty("retrieval").GetProperty("nextRetryAtUtc").ValueKind);
+        Assert.Equal(1, failedJson.GetProperty("retrieval").GetProperty("attempts").GetInt32());
+        Assert.Equal("egress-timeout", failedJson.GetProperty("retrieval").GetProperty("lastErrorCode").GetString());
+
+        for (var index = 0; index < 10; index++)
+        {
+            await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+            await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/holdings");
+        }
+
+        Assert.Equal(1, gateway.CallCount);
+        Assert.Equal("failed", ScalarText(host.DataDirectory, "SELECT state FROM fund_initial_retrieval_jobs"));
+
+        clock.Advance(TimeSpan.FromHours(1).Add(TimeSpan.FromSeconds(1)));
+        await WaitUntilAsync(
+            () => ScalarText(host.DataDirectory, "SELECT state FROM fund_initial_retrieval_jobs") == "succeeded",
+            "the durable backoff retry did not run automatically after source recovery");
+
+        var available = await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/holdings");
+        Assert.Equal("available", JsonDocument.Parse(await available.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
+        Assert.Equal(2, gateway.CallCount);
+        Assert.Equal("2", ScalarText(host.DataDirectory, "SELECT attempts FROM fund_initial_retrieval_jobs"));
+        Assert.Equal(1, CountRows(host.DataDirectory, "fund_initial_retrieval_jobs"));
+    }
+
+    [Fact]
+    public async Task ValidationRejection_RearmsAfterBackoffWithoutGetAcceleration()
+    {
+        var gateway = CountingEgressGateway.ReturningFixture(AdapterFixture.GoldenFile);
+        var clock = new ControlledTimeProvider(CaptureDate);
+        using var host = CreateHost(enableRetrieval: true, gateway: gateway, clock: clock);
+        var provisioned = host.Clients.CreateClient("reader", [ClientScopes.DataRead]);
+        using var http = host.Factory.CreateClient();
+
+        await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+        await WaitUntilAsync(
+            () => ScalarText(host.DataDirectory, "SELECT state FROM fund_initial_retrieval_jobs") == "failed",
+            "the stale-fixture validation rejection did not reach terminal failure");
+
+        for (var index = 0; index < 10; index++)
+        {
+            await SendGet(http, provisioned.Token, $"/api/funds/{ValidIsin}/status");
+        }
+
+        Assert.Equal(1, gateway.CallCount);
+        clock.Advance(TimeSpan.FromHours(1).Add(TimeSpan.FromSeconds(1)));
+        await WaitUntilAsync(
+            () => gateway.CallCount == 2,
+            "the validation-failure retry was not re-armed after its durable backoff");
+        await WaitUntilAsync(
+            () => ScalarText(host.DataDirectory, "SELECT state FROM fund_initial_retrieval_jobs") == "failed" &&
+                  ScalarText(host.DataDirectory, "SELECT attempts FROM fund_initial_retrieval_jobs") == "2",
+            "the second validation rejection did not close as a controlled failure");
+
+        Assert.Equal(2, CountRows(host.DataDirectory, "snapshot_validation_events"));
+        Assert.Equal(0, CountRows(host.DataDirectory, "fund_snapshots"));
+        Assert.Equal("2", ScalarText(host.DataDirectory, "SELECT consecutive_failures FROM fund_initial_retrieval_jobs"));
+    }
+
+    [Fact]
     public async Task RestartWithQueuedInitialJob_ReexecutesSameDurableJobAndReachesAvailable()
     {
         var sharedDataDirectory = NewSharedDataDirectory();
@@ -662,6 +801,7 @@ public sealed class FundApiContractTests
         var additionalConfiguration = new Dictionary<string, string?>
         {
             ["Fondslupe:InitialRetrieval:Enabled"] = enableRetrieval ? "true" : "false",
+            ["Fondslupe:InitialRetrieval:DueJobPollIntervalMilliseconds"] = "100",
         };
         if (dataDirectory is not null)
         {
