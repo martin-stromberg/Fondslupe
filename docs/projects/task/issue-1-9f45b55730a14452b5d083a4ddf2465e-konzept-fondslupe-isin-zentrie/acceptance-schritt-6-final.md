@@ -13,7 +13,7 @@
 | 6.5 Quelle, Quellen-URL, Quell-Stichtag nachvollziehbar | **erfüllt** | in Selbstbeschreibung und jedem normalisierten Ergebnis; unbeanstandet |
 | 6.6 Kopflose Einbindung mit Gateway-Testdouble | **erfüllt** | lokaler Einbindungsnachweis vorhanden; reale Ausführung ist ausdrücklich Schritt-7-/externer Restnachweis und keine Schritt-6-Abschlussbedingung |
 | 6.7 Scanbasierter Architekturtest | **erfüllt unter der amenderierten Fassung (Amendment 2026-01, Owner-Entscheidung)** | der Scan ist beweisbarer Regressionsschutz der Adapterzone gegen Unfälle und einfache Umgehungen: default-deny-Positivliste mit signaturgenauer Memberkontrolle, transitive Hülle inklusive Compiler-Machinerie und externer Vererbungsketten, fail-closed bei nicht auflösbaren Referenzen, Reflection-/Unsafe-/P/Invoke-/Prozess-/Lade-Verbote, strukturelle Gateway-Isolation per nicht-disposable Proxy. Die Vertrauensbasis (Composition Root, Scan-Implementierung und ihre Tests, DI-Verdrahtung) wird durch Review geschützt — logische Zirkularität: wer die Vertrauenswurzel kontrolliert, kontrolliert alles; das ist keine Scan-Aufgabe |
-| 6.8 Community-Referenz dokumentiert geprüft | **erfüllt** (lokaler Teil) | dokumentierte Prüfung vorhanden; die externe Komponente (öffentliche Erreichbarkeit) bleibt als externer Restnachweis in `pending-verification.md` registriert, ebenso die reale HSBC-Verifikation auf der Testinstanz |
+| 6.8 Community-Referenz dokumentiert geprüft | **erfüllt** | inklusive externer Komponente: der Prüfer hat die Community-Referenz in Durchlauf 3 selbst live gelesen (MIT-Lizenz, kein HSBC-Adapter) und die dokumentierten Übernahme-/Nichtübernahmegründe als zutreffend bestätigt — keine ungeprüfte Abhängigkeit entstanden |
 
 ## Die sieben Prüfrunden in chronologischer Würdigung
 
@@ -63,4 +63,4 @@ Prüfungsgegenstand war das Threadstarvation-Potenzial des synchronen `HttpClien
 4. BCL, ExcelDataReader und externe Basisassemblys bleiben kuratierte Dependency-Vertrauensgrenzen; ihre Interna sind nicht scanbewiesen.
 5. Post-Build-IL-Manipulation, böswillige Buildpipeline und Insider mit Scan-/Positivlisten-Schreibzugriff bleiben Governance-/Supply-Chain-Grenzen.
 6. Die statische Hülle begrenzt die API-Oberfläche, nicht jede zeitliche Aufrufmenge innerhalb eines legitimen Abrufs.
-7. Externe Restnachweise bleiben registriert: reale HSBC-Verifikation auf der Testinstanz sowie die externe Komponente von AK 6.8 (`pending-verification.md`).
+7. Externer Restnachweis bleibt registriert: die reale HSBC-Einzelverifikation auf der Testinstanz nach dem Owner-Merge (`pending-verification.md`, AK 6.6).
