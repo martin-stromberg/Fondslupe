@@ -14,7 +14,7 @@ Hinzu kommt eine reproduzierbare Speicher-Amplifikation im selbst geschriebenen 
 ## Geprüfter Stand und Prüfmethode
 
 - PR: `#11`, Draft, Head `a6972356dbd0dc92c4f64a8ebea4b544ec755fe3` (`a697235`).
-- Unabhängiger detached Worktree: `D:\Repositories\softwareschmiede\s6-final-audit`; unabhängiges Probe-Harness außerhalb des Repositorys in `D:\Repositories\softwareschmiede\s6-audit-work`.
+- Unabhängiger detached Worktree: lokaler Prüf-Worktree; unabhängiges Probe-Harness außerhalb des Repositorys auf derselben lokalen Prüfmaschine.
 - Merge-Base zum Projektintegrationsbranch: `0198e4a597ff2602022de2e0140cf583a68feddc`; Diff 65 Dateien, 3913 Einfügungen, 9 Löschungen; `git diff --check` sauber.
 - Alle injizierten Angriffsproben wurden anschließend vollständig entfernt. Nach der Entfernung baut der Produktivbaum wieder sauber; `git status --short` war vor dem Schreiben dieses Berichts leer. Dieser Bericht selbst ist bewusst nicht committed.
 

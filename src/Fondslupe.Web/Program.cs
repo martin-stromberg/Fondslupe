@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Fondslupe.Web.Adapters;
 using Fondslupe.Web.Components;
 using Fondslupe.Web.Holdings;
 using Fondslupe.Web.Infrastructure;
@@ -12,6 +13,11 @@ if (ClientCommandLineRunner.IsClientCommand(args))
 {
     return await ClientCommandLineRunner.RunAsync(args, Console.Out, Console.Error);
 }
+
+// BIFF (.xls) workbooks may carry legacy code-page strings. Provider registration is a
+// process-global mutation hook and therefore belongs exactly here in the composition root:
+// adapters must never hold that power, which the adapter metadata scan enforces.
+System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -37,6 +43,12 @@ builder.Services.AddSingleton<DatabaseInitializer>();
 builder.Services.AddSingleton(SnapshotValidationOptions.Load(builder.Configuration));
 builder.Services.AddSingleton<HoldingsSnapshotService>();
 builder.Services.AddSingleton<IFundInitialRetrievalScheduler, DisabledFundInitialRetrievalScheduler>();
+builder.Services.AddSingleton<HttpIssuerEgressGateway>();
+builder.Services.AddSingleton<IIssuerEgressGateway>(provider =>
+    new IssuerEgressGatewayProxy(provider.GetRequiredService<HttpIssuerEgressGateway>()));
+builder.Services.AddSingleton<IIssuerHoldingsAdapter, HsbcHoldingsAdapter>();
+builder.Services.AddSingleton<IssuerAdapterResolver>();
+builder.Services.AddSingleton<IssuerAdapterRetrievalService>();
 builder.Services.AddSingleton<FundContractService>();
 builder.Services.AddSingleton<ClientSecurityStore>();
 builder.Services.AddSingleton<DatabaseBackupService>();

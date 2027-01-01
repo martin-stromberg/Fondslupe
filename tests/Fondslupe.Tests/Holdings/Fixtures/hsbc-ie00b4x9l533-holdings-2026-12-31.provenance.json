@@ -1,0 +1,23 @@
+{
+  "sourceUrl": "https://www.assetmanagement.hsbc.co.uk/api/v1/download/document/ie00b4x9l533/gb/en/holdings",
+  "capturedAtUtc": "2026-12-31T13:31:58.722762Z",
+  "fixtureFile": "hsbc-ie00b4x9l533-holdings-2026-12-31.xls",
+  "sha256": "036d526b1f73925b72628a97182151f247bda688e33307feabb7805ac6b9a012",
+  "byteCount": 243200,
+  "httpStatus": 200,
+  "contentType": "application/xls",
+  "contentDisposition": "attachment; filename=holdings-gb-en-ie00b4x9l533.xls",
+  "captureNote": "One deliberate live capture outside CI/test execution for the step-6 original fixture. Automated tests use this recorded file and perform no network access.",
+  "sha256Note": "SHA-256 of the committed (sanitized) fixture file.",
+  "originalCapture": {
+    "sha256": "50284e06bd64a9ed14724360a248b37cd598a285786cf608b0eee1bb78cc79dc",
+    "byteCount": 243200,
+    "note": "Byte-identical HSBC delivery as captured at capturedAtUtc. Two-stage provenance: re-download the document from sourceUrl, verify this original hash, apply the deterministic committed patch sanitize-golden-fixture.py and compare the sanitized hash with the fixture hash above."
+  },
+  "sanitization": {
+    "method": "Length-preserving binary patch: three personal-metadata byte ranges (BIFF WriteAccess user field; OLE SummaryInformation author and last-saved-by) replaced by spaces of identical length. Byte count, OLE/BIFF structure and all 1290 position rows byte-identical unchanged.",
+    "script": "sanitize-golden-fixture.py",
+    "reason": "Data minimization: the personal metadata (an individual corporate e-mail address and the same person's name in the document properties) is unnecessary for the fixture function; the document remains a genuine HSBC export in every other byte.",
+    "verifiedBy": "Independent acceptance probe reproduced the identical sanitized hash from the same method before the patch was committed."
+  }
+}

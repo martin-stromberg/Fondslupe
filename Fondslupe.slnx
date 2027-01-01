@@ -6,5 +6,6 @@
     <Project Path="tests/Fondslupe.Tests/Fondslupe.Tests.csproj" />
     <Project Path="tests/Fondslupe.UpdateLockProbe/Fondslupe.UpdateLockProbe.csproj" />
     <Project Path="tests/Fondslupe.SnapshotCrashProbe/Fondslupe.SnapshotCrashProbe.csproj" />
+    <Project Path="tests/Fondslupe.ExternalSpiBaseFixture/Fondslupe.ExternalSpiBaseFixture.csproj" />
   </Folder>
 </Solution>

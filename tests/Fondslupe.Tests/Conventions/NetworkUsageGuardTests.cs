@@ -16,6 +16,15 @@ public sealed class NetworkUsageGuardTests
         "new UdpClient",
         "WebRequest.Create",
         "System.Net.WebSockets",
+        "new WebClient",
+        "WebClient.",
+        "Dns.GetHost",
+        "System.Net.Dns",
+        "FtpWebRequest",
+        "SmtpClient",
+        "new Socket(",
+        "new HttpListener",
+        "NetworkStream",
     };
 
     private static string FindRepositoryRoot()
@@ -61,8 +70,18 @@ public sealed class NetworkUsageGuardTests
 
         foreach (var file in EnumerateCSharpSources(root, "src", "tests"))
         {
-            // The guard itself must name the patterns - it is the single allowed location.
-            if (file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal))
+            // The guard itself must name the patterns - it is the single allowed test location.
+            // HttpIssuerEgressGateway.cs is the single production network location: the one egress
+            // gateway through which every issuer adapter retrieval must pass (AK 6.7).
+            // AdapterArchitectureTests.cs, AdapterEgressScan.cs and AdapterMetadataScan.cs embed
+            // the forbidden fragments as scan-input fixtures or metadata classifiers (smuggle
+            // samples proving the adapter scans non-vacuously) — same scanning-mechanism exemption
+            // as this guard file itself, never network execution.
+            if (file.EndsWith("NetworkUsageGuardTests.cs", StringComparison.Ordinal)
+                || file.EndsWith("AdapterArchitectureTests.cs", StringComparison.Ordinal)
+                || file.EndsWith("AdapterEgressScan.cs", StringComparison.Ordinal)
+                || file.EndsWith("AdapterMetadataScan.cs", StringComparison.Ordinal)
+                || file.EndsWith("HttpIssuerEgressGateway.cs", StringComparison.Ordinal))
             {
                 continue;
             }
