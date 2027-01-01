@@ -89,11 +89,18 @@ public sealed class FundContractService
         // transaction. This is deliberately deterministic: the worker may legitimately claim it a
         // microsecond later, but the registration-time fact represented to the non-blocking caller
         // is the durable queued job. Subsequent requests always evaluate current persistent state.
+        // The same determinism must apply to the fund-core read: the unsupported-resolution path is
+        // network-free and fast enough to mark the fund unsupported before this response is even
+        // assembled, so re-reading the mutable core state here would make the first answer a race
+        // against the worker. Because scheduling only happens for a fund that was pending with no
+        // snapshot at first read, the first-read core fact is the honest registration-time fact.
         var job = schedule is { Created: true }
             ? schedule.Job
             : _initialRetrievalJobs.GetJob(normalizedIsin) ?? schedule?.Job;
 
-        var core = _snapshots.GetFundState(normalizedIsin);
+        var core = schedule is { Created: true }
+            ? firstState
+            : _snapshots.GetFundState(normalizedIsin);
         var snapshot = _snapshots.GetLatestValidSnapshot(normalizedIsin);
         SnapshotValidationEventRecord? validationEvent = null;
         FundValidationMetricsResponse? validationMetrics = null;

@@ -523,7 +523,15 @@ public sealed class FundApiContractTests
 
             using (var pausedHost = CreateHost(dataDirectory: sharedDataDirectory))
             {
-                Assert.Equal("queued", ScalarText(sharedDataDirectory, "SELECT state FROM fund_initial_retrieval_jobs"));
+                // The recovery transition itself is synchronous inside host startup, but the kill of
+                // an external probe process is an operating-system teardown boundary: file-lock and
+                // write-ahead-log cleanup after process death is not synchronous with WaitForExit on
+                // every platform. The honest observation is therefore the bounded wait for the durable
+                // recovered state, not a single instantaneous read. If recovery truly failed, the wait
+                // still expires and the test still fails.
+                await WaitUntilAsync(
+                    () => ScalarText(sharedDataDirectory, "SELECT state FROM fund_initial_retrieval_jobs") == "queued",
+                    "the paused host did not recover the killed running job into the durable queued state");
                 Assert.Equal(1, CountRows(sharedDataDirectory, "fund_initial_retrieval_jobs"));
             }
 

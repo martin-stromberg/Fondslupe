@@ -343,11 +343,15 @@ public sealed class SnapshotCorePersistenceTests : TempDirectoryTest
             throw new InvalidOperationException("The snapshot crash probe did not reach its import start: " + error);
         }
 
-        var journalPath = database.GetDatabasePath() + "-journal";
+        // In write-ahead logging there is no hot rollback journal and small uncommitted transactions
+        // do not even publish frames into the WAL file, so no file artifact observes the open write
+        // transaction. What does observe it precisely — in either journal mode — is the write lock
+        // itself: a competing BEGIN IMMEDIATE with a minimal busy timeout fails with SQLITE_BUSY exactly
+        // while the probe transaction holds the database write lock.
         var journalAppeared = false;
         for (var attempt = 0; attempt < 100; attempt++)
         {
-            if (File.Exists(journalPath))
+            if (WriteLockIsHeld(database.GetDatabasePath()))
             {
                 journalAppeared = true;
                 break;
@@ -405,4 +409,19 @@ public sealed class SnapshotCorePersistenceTests : TempDirectoryTest
         Assert.Single(secondService.GetValidationEvents(SnapshotCoreTestHelpers.DefaultIsin));
     }
 
+    private static bool WriteLockIsHeld(string databasePath)
+    {
+        try
+        {
+            using var probe = new SqliteConnection($"Data Source={databasePath};Pooling=False;Default Timeout=1");
+            probe.Open();
+            using var transaction = probe.BeginTransaction(deferred: false);
+            transaction.Rollback();
+            return false;
+        }
+        catch (SqliteException exception) when (exception.SqliteErrorCode == 5)
+        {
+            return true;
+        }
+    }
 }

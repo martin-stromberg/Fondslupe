@@ -147,6 +147,7 @@ public sealed class InitialRetrievalJobStoreRetryPolicyTests : TempDirectoryTest
         jobs.EnsureJob(ValidIsin);
         var claimed = jobs.ClaimNextQueued();
         Assert.NotNull(claimed);
+        Assert.True(claimed.ValidationEventHighWatermark > 0);
         Assert.Equal(1, jobs.RecoverInterruptedJobs());
 
         var recovered = jobs.GetJob(ValidIsin);
@@ -154,6 +155,145 @@ public sealed class InitialRetrievalJobStoreRetryPolicyTests : TempDirectoryTest
         Assert.Equal(InitialRetrievalJobState.Queued, recovered.State);
         Assert.Equal("process-restart-during-retrieval", recovered.LastErrorCode);
         Assert.Equal(1, recovered.ConsecutiveCrashRecoveries);
+    }
+
+    [Fact]
+    public void ValidationRejectionPersistedAfterBackwardsClockJump_IsStillAdoptedThroughTheWatermark()
+    {
+        // Regression probe of the independent acceptance attack: the system UTC jumps backwards by
+        // two minutes between the durable attempt start and the validation commit. Wall-clock
+        // correlation (occurred_utc >= started_utc) would miss the durable terminal outcome and
+        // re-execute the issuer retrieval; the append-only event high watermark captured atomically
+        // with the claim must not.
+        var (jobs, clock, snapshots) = CreateJobHarness(out _);
+        jobs.EnsureJob(ValidIsin);
+        var claimed = jobs.ClaimNextQueued();
+        Assert.NotNull(claimed);
+        Assert.Equal(0, claimed.ValidationEventHighWatermark);
+        var startedAtUtc = claimed.StartedAtUtc;
+        Assert.NotNull(startedAtUtc);
+
+        clock.SetUtcNow(clock.GetUtcNow().AddMinutes(-2));
+        var rejectionImport = SnapshotCoreTestHelpers.CreateImport(
+            clock,
+            ValidIsin,
+            referenceDate: DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime).AddDays(-30));
+        Assert.Equal(SnapshotImportOutcome.Rejected, snapshots.ImportSnapshot(rejectionImport).Outcome);
+        var rejectionEvent = snapshots.GetValidationEvents(ValidIsin).Single();
+        Assert.True(rejectionEvent.OccurredAtUtc < startedAtUtc.Value);
+
+        Assert.Equal(1, jobs.RecoverInterruptedJobs());
+
+        var adopted = jobs.GetJob(ValidIsin);
+        Assert.NotNull(adopted);
+        Assert.Equal(InitialRetrievalJobState.Failed, adopted.State);
+        Assert.Equal("reference-date-too-old", adopted.LastErrorCode);
+        Assert.Equal(1, adopted.Attempts);
+        Assert.Equal(1, adopted.ConsecutiveFailures);
+        Assert.NotNull(adopted.NextRetryAtUtc);
+        Assert.Null(jobs.ClaimNextQueued());
+    }
+
+    [Fact]
+    public void ValidationRejectionOfPreviousAttempt_IsNeverAdoptedByLaterAttemptEvenWithForwardsClockJump()
+    {
+        var (jobs, clock, snapshots) = CreateJobHarness(out _);
+        jobs.EnsureJob(ValidIsin);
+        var firstClaim = jobs.ClaimNextQueued();
+        Assert.NotNull(firstClaim);
+        var rejectionImport = SnapshotCoreTestHelpers.CreateImport(
+            clock,
+            ValidIsin,
+            referenceDate: DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime).AddDays(-30));
+        Assert.Equal(SnapshotImportOutcome.Rejected, snapshots.ImportSnapshot(rejectionImport).Outcome);
+        jobs.MarkFailed(firstClaim.Id, "reference-date-too-old", "stale source", "fixture-adapter");
+
+        clock.Advance(TimeSpan.FromHours(1).Add(TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, jobs.RearmDueFailedJobs());
+        var secondClaim = jobs.ClaimNextQueued();
+        Assert.NotNull(secondClaim);
+        // A huge forwards jump must not make the previous attempt's rejection attributable to the
+        // new attempt: the watermark captured at the second claim already excludes it structurally.
+        clock.Advance(TimeSpan.FromDays(365));
+        Assert.Equal(1, jobs.RecoverInterruptedJobs());
+
+        var recovered = jobs.GetJob(ValidIsin);
+        Assert.NotNull(recovered);
+        Assert.Equal(InitialRetrievalJobState.Queued, recovered.State);
+        Assert.Equal("process-restart-during-retrieval", recovered.LastErrorCode);
+    }
+
+    [Fact]
+    public void OrderlyShutdownRequeues_CountIntoTheSameBoundedInterruptionSeriesAndStopAtFive()
+    {
+        // Regression probe of the independent acceptance amplification: ten orderly shutdown
+        // generations must not re-execute the same issuer retrieval ten times. Shutdown
+        // interruptions share the crash-recovery series: first requeue immediate, then
+        // 5min/15min/1h, terminal at the fifth interrupted execution.
+        var (jobs, clock, _) = CreateJobHarness(out _);
+        jobs.EnsureJob(ValidIsin);
+
+        var executions = 0;
+        var observedBackoffs = new List<TimeSpan?>();
+        for (var generation = 1; generation <= 10; generation++)
+        {
+            var claimed = jobs.ClaimNextQueued();
+            if (claimed is null)
+            {
+                break;
+            }
+
+            executions++;
+            jobs.RequeueRunning(claimed.Id);
+            var requeued = jobs.GetJob(ValidIsin);
+            Assert.NotNull(requeued);
+            if (requeued.State == InitialRetrievalJobState.Queued)
+            {
+                observedBackoffs.Add(requeued.NextRetryAtUtc is { } retryAt ? retryAt - clock.GetUtcNow() : null);
+                if (requeued.NextRetryAtUtc is { } due)
+                {
+                    clock.SetUtcNow(due.Add(TimeSpan.FromSeconds(1)));
+                }
+            }
+        }
+
+        Assert.Equal(5, executions);
+        Assert.Equal(4, observedBackoffs.Count);
+        Assert.Null(observedBackoffs[0]);
+        Assert.Equal(TimeSpan.FromMinutes(5), observedBackoffs[1]);
+        Assert.Equal(TimeSpan.FromMinutes(15), observedBackoffs[2]);
+        Assert.Equal(TimeSpan.FromHours(1), observedBackoffs[3]);
+
+        var terminal = jobs.GetJob(ValidIsin);
+        Assert.NotNull(terminal);
+        Assert.Equal(InitialRetrievalJobState.Failed, terminal.State);
+        Assert.Equal("crash-recovery-attempts-exhausted", terminal.LastErrorCode);
+        Assert.True(terminal.RetryExhausted);
+        Assert.Equal(5, terminal.Attempts);
+        Assert.Equal(5, terminal.ConsecutiveCrashRecoveries);
+        Assert.Null(jobs.ClaimNextQueued());
+
+        clock.Advance(TimeSpan.FromDays(30));
+        Assert.Equal(0, jobs.RearmDueFailedJobs());
+        Assert.Equal(InitialRetrievalJobState.Failed, jobs.GetJob(ValidIsin)?.State);
+    }
+
+    [Fact]
+    public void OrderlyShutdownRequeue_OfSingleInterruption_IsImmediateAndHonestlyCoded()
+    {
+        var (jobs, _, _) = CreateJobHarness(out _);
+        jobs.EnsureJob(ValidIsin);
+        var claimed = jobs.ClaimNextQueued();
+        Assert.NotNull(claimed);
+
+        jobs.RequeueRunning(claimed.Id);
+
+        var requeued = jobs.GetJob(ValidIsin);
+        Assert.NotNull(requeued);
+        Assert.Equal(InitialRetrievalJobState.Queued, requeued.State);
+        Assert.Equal("host-shutdown-during-retrieval", requeued.LastErrorCode);
+        Assert.Equal(1, requeued.ConsecutiveCrashRecoveries);
+        Assert.Null(requeued.NextRetryAtUtc);
     }
 
     private (FundInitialRetrievalJobStore Jobs, ControlledTimeProvider Clock, HoldingsSnapshotService Snapshots) CreateJobHarness(out DatabaseInitializer database)

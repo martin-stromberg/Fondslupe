@@ -162,6 +162,135 @@ beschriebene 40er-Kette; `ControlledFailureRetryChain_HasBackoffAndFortyAttemptC
 `CrashRecovery_UsesBackoffAndStopsAtFiveInterruptedAttempts` prüfen Grenze, Backoff und dauerhaftes
 Ende ohne erneutes Rearm.
 
+### 13. Abnahmebefund R1 (Durchlauf 2): Verwerfungskorrelation war eine Wanduhr-Heuristik
+
+Die Recovery korrelierte ein durables Validierungsverwerfungsereignis ausschließlich über
+`occurred_utc >= started_utc`. Die Angreiferprobe des unabhängigen Prüfers zeigte: Springt die
+System-UTC nach dem Claim und vor dem Validierungscommit zurück, liegt das durable terminale
+Ergebnis scheinbar vor dem Versuch, wird nicht adoptiert und der Emittent wird ein zweites Mal
+aufgerufen.
+
+**Korrektur (strukturelle Variante c, High-Watermark):** Die Korrelation nutzt keinerlei
+Zeitstempelvergleich mehr. `snapshot_validation_events` ist append-only mit streng monotonen
+AUTOINCREMENT-Ids; Ereignis-Inserts erfordern den Schreib-Lock. Beim Claim wird in derselben
+atomaren immediate-Transaktion wie dem Übergang nach `running` der aktuelle Maximalwert der
+Ereignis-Ids des Fonds als `validation_event_high_watermark` in der Jobzeile vermerkt (Migration
+`0007-attempt-correlation-watermark` in `DatabaseInitializer.cs` sowie `ClaimNextQueued` in
+`FundInitialRetrievalJobStore.cs`). Ein Ereignis des beginnenden Versuchs kann niemals eine Id am
+oder unter dem Wasserstand erhalten — unabhängig von jeder Uhr. Die Recovery fragt ausschließlich
+`e.id > watermark AND outcome = 'rejected'` ab (`GetLatestRejectedValidationEventAfterId` in
+`HoldingsSnapshotService.cs`).
+
+**Begründung der Variantenwahl:** Variante (a), die gemeinsame Transaktion aus Validierungspersistenz
+und Job-Terminalmarkierung, wurde verworfen, weil sie das Exactly-once-Fenster nicht schließt,
+sondern verlagert: Stirbt der Prozess nach dem Emittentenabruf, aber vor dem Commit der gemeinsamen
+Transaktion, wird alles zurückgerollt und der Emittent erneut gefragt — die Adoption des durable
+terminalen Ergebnisses, die genau diesen Zweitabruf vermeidet, entfiele. Zudem müsste die
+Jobkorrelation quer durch die Adapterpipeline gereicht werden. Variante (b), eine Ereignis-Id im
+Job, beantwortet die Erstzuordnung nicht, weil das Ereignis zum Claim-Zeitpunkt noch nicht existiert.
+Die Wasserstand-Variante (c) ist die vom Prüfer selbst nahegelegte und die einzige, die die Adoption
+uhrunabhängig strukturell macht.
+
+**Upgrade-Kante:** Für bei der Migration gerade `running` gewesene Altzeilen kann kein Wasserstand
+mehr nachträglich korreliert werden; die Migration setzt ihren Wasserstand auf das dann aktuelle
+Maximum, sodass ihre toten Versuche konservativ nicht adoptiert, sondern unter der begrenzten
+Unterbrechungspolitik erneut ausgeführt werden — die konservative Richtung, nie ein falsches
+terminales Ergebnis.
+
+**Regressionstests:** `ValidationRejectionPersistedAfterBackwardsClockJump_IsStillAdoptedThroughTheWatermark`
+baut die Prüfer-Probe mit zwei Minuten UTC-Rücksprung nach (`occurred_utc` liegt nachgewiesen vor
+`started_utc`, trotzdem Adoption ohne Zweitabruf);
+`ValidationRejectionOfPreviousAttempt_IsNeverAdoptedByLaterAttemptEvenWithForwardsClockJump` prüft
+die Gegenrichtung; der Altbestandstest
+`HistoricalValidationRejectionBeforeAttemptStart_IsNotMisattributedToRecoveredJob` verifiziert nun
+zusätzlich den erfassten Wasserstand.
+
+### 14. Abnahmebefund R2 (Durchlauf 2): Ordentliche Shutdowns umgingen die Unterbrechungsbegrenzung
+
+Der Shutdown-Pfad `RequeueRunning` stellte laufende Jobs ohne Zähler, ohne Backoff und ohne
+`next_retry_at_utc` wieder in die Queue; zehn Shutdown-Generationen erzeugten zehn Emittentenabrufe.
+
+**Korrektur:** Ordentliche Shutdowns zählen in dieselbe Unterbrechungsserie wie Crash-Recoverys
+(gemeinsame atomare `ApplyInterruptionPolicy` in `FundInitialRetrievalJobStore.cs`). Begründung der
+Semantik: Der Emittentenabruf ist in beiden Fällen derselbe — die Quelle erfährt nicht, ob der Host
+ordentlich oder hart verschwunden ist — also ist das Schutzbedürfnis identisch; nur die
+Fehlercodierung unterscheidet ehrlich (`host-shutdown-during-retrieval` versus
+`process-restart-during-retrieval`). Die erste Unterbrechung bleibt aus Verfügbarkeitsgründen
+sofort, dann 5min/15min/1h; die fünfte schließt terminal. Die Politik läuft in einer einzigen
+immediate-Transaktion und berührt nur Zeilen, die noch `running` sind — ein verspätetes
+Shutdown-Signal kann einen bereits durable geschlossenen Versuch nie wiederbeleben.
+
+**Regressionstest:** `OrderlyShutdownRequeues_CountIntoTheSameBoundedInterruptionSeriesAndStopAtFive`
+baut die 10-Generationen-Probe nach: höchstens fünf Ausführungen, Backoff-Leiter 0/5min/15min/1h,
+danach terminal ohne Rearm auch nach 30 Tagen;
+`OrderlyShutdownRequeue_OfSingleInterruption_IsImmediateAndHonestlyCoded` sichert Codierung und
+Sofort-Requeue der ersten Unterbrechung.
+
+### 15. Abnahmebefund R3 (Durchlauf 2): Worker war gegen SQLite-Lock-Sättigung nicht resilient
+
+Eine dauerhaft saturierende Schreibsperre erzeugte nach dem 30-Sekunden-Busy-Timeout eine
+unbehandelte `SqliteException` im Worker; nach dem Standardverhalten von `BackgroundService` stoppt
+eine solche Ausnahme den Host.
+
+**Korrektur:** Die Worker-Schleife fängt transiente Persistenzfehler (`SQLITE_BUSY`/`SQLITE_LOCKED`,
+Fehlercodes 5/6) pro Iteration kontrolliert ab und verschiebt die Arbeit auf den nächsten
+Poll-Zyklus, statt inline weiterzuwarten (`FundRetrievalContracts.cs`). Begründung der Wahl: Das
+30-Sekunden-Busy-Timeout ist bereits das inline-Wartebudget; weitere inline-Wiederholungen
+verlängern nur die Saturierungsphase, während die durable Jobzeile ohnehin nichts verlieren kann —
+der Poll ist die bereits vorhandene netzfreie Kadenz. Damit ein durch die abgebrochene Transition
+verwaister `running`-Job nicht bis zum nächsten Prozessneustart hängt, läuft die Recovery jetzt am
+Kopf jeder Iteration: Der Worker ist der einzige serialisierte Ausführer, daher ist jede zwischen
+den Iterationen beobachtete `running`-Zeile notwendigerweise verwaist. Auch die Starttransitionen
+sind gegen transiente Sperren abgefedert. Nicht-transiente Fehler (Schema-/Integritätsverletzungen)
+propagieren weiterhin — fail-fast bei Korruption bleibt richtig.
+
+**Verbindungskonfiguration:** Der Busy-Timeout entspricht dem Microsoft.Data.Sqlite-`Default Timeout`
+und war damit bereits sinnvoll bei 30 Sekunden; er ist jetzt explizit und über
+`Fondslupe:DatabaseBusyTimeoutSeconds` begrenzt konfigurierbar (vor allem für begrenzte Tests).
+Zusätzlich aktiviert die Initialisierung WAL (`PRAGMA journal_mode=WAL`, persistente
+Dateieigenschaft): Leser blockieren nie hinter dem einzelnen Schreiber und umgekehrt — genau die
+Leser/Schreiber-Konkurrenz, die der Prüfer als Verstärker beschrieb. Die Verstärkungsbeobachtung
+selbst wurde klein mitbehoben: `EnsureFund` besitzt jetzt einen reinen Read-fast-path für bereits
+registrierte ISIN ohne Issuer-Anhängung — lesende API-Aufrufe werden echte SQLite-Leser statt
+Schreibtransaktionen mit `INSERT ... ON CONFLICT` (`HoldingsSnapshotService.cs`). Das ist die kleine,
+strukturell saubere Variante; ein vollständiger Umbau aller Fachlesungen wurde als nicht klein
+behebbarer Teil ehrlich nicht aufgeblasen.
+
+**Regressionstest:** `WorkerSurvivesTransientDatabaseLockSaturationAndResumesAfterRelease` hält die
+Datenbank über eine zweite Verbindung dauerhaft schreibgesperrt (Busy-Timeout im Test auf eine
+Sekunde verkürzt), startet den echten Worker und beweist: keine Faultierung des Worker-Tasks
+während der Saturierung, und nach dem Freigeben erreicht derselbe Job seinen terminalen durable
+Zustand. `DatabaseUsesWriteAheadLoggingAndAttemptCorrelationMigration` verifiziert WAL und
+Migration 0007.
+
+### 16. Prä-existente Flake im Prozess-Kill-Recoverytest gehärtet
+
+`ProcessKillDuringIssuerRetrieval_RecoversSameDurableJobWithoutDuplicateOrMassRetrieval` zeigte eine
+zeitweise Race bereits im unveränderten Baseline-Code (in Wiederholungsläufen je ein Fehler sowohl
+vor als auch nach der vorliegenden Korrektur, also nicht von ihr verursacht): Der Einmal-Assert auf
+`queued` unmittelbar nach dem Kill eines externen Prozesses ignoriert, dass Datei-Lock- und
+WAL-Aufräumung nach Prozesstod betriebssystemseitig nicht synchron mit `WaitForExit` ist. Der
+Assert ist jetzt ein begrenztes `WaitUntilAsync` auf denselben durable Zustand — keine
+Vakuum-Verwässerung: Schlägt die Recovery wirklich fehl, läuft die Wartezeit ab und der Test
+schlägt weiterhin fehl.
+
+### 17. Erst-Response-Determinismus gegen die netzfreie Unsupported-Race gehärtet
+
+Die gehärteten Suite-Wiederholungsläufe machten eine prä-existente Race sichtbar: Die
+Unsupported-Auflösung ist netzfrei und schnell genug, den Fonds über `MarkFundUnsupported` bereits
+unsupported zu markieren, während die allererste API-Antwort noch zusammengesetzt wird. Die zweite
+mutable Zustandslesung in `RegisterScheduleAndReadFacts` konnte dann trotz soeben erzeugtem Job
+bereits `unsupported` sehen — die erste Antwort war eine Race gegen den Worker, obwohl der Vertrag
+und das Selbstreview sie als deterministische Scheduling-Commit-Aussage beschreiben. Dieselbe Race
+existierte vor den R1-R3-Korrekturen unverändert; sie wurde erst durch die wiederholten
+Vollsuite-Läufe unter Parallellast sichtbar.
+
+**Korrektur:** Hat die aktuelle Anfrage den Job selbst erzeugt, verwendet die Antwortauswertung die
+bereits gelesene Erstauswertung des Fondskerns statt einer erneuten mutable Lesung
+(`FundContractService.cs`). Scheduling findet nur statt, wenn der Fonds bei dieser Erstlesung
+`pending` und datenlos war — damit ist die Erstlesung die ehrliche Registrierungszeitpunkt-Tatsache,
+und Folgeaufrufe werten weiterhin ausschließlich den persistenten aktuellen Zustand aus.
+
 ## Bewertung der Akzeptanzkriterien
 
 | AK | Selbstbewertung |
@@ -192,6 +321,17 @@ Ende ohne erneutes Rearm.
    Folgeaufrufe zeigen den persistenten Fortschritt.
 5. **Keine echte Live-Verifikation in automatisierten Tests:** Das ist projektregelkonform und wird
    nicht als Ersatz für AK 7.7 behauptet.
+6. **Verbleibendes SQLite-Residuum:** Auch mit WAL bleibt SQLite eine Ein-Schreiber-Datenbank.
+   Schreib/Schreib-Dauerkonkurrenz über das Busy-Timeout hinaus wird jetzt transient überstanden,
+   kostet aber Worker-Iterationszeit; ein dauerhaft saturierter Bestand verzögert Erstabrufe, ohne
+   den Host zu stoppen oder durable Fakten zu verlieren. Fachlesungen mit Issuer-Anhängung
+   (Importpfad) bleiben bewusst Schreibtransaktionen; reine API-Lesungen sind seit der Korrektur
+   echte Leser.
+7. **Wanduhr bleibt Retry-Kadenz, nie Integrität:** Die Backoff-Kadenz durable Kalenderzeiten bleibt
+   an die System-UTC gebunden (Prüfer-Beobachtung R5); ein Vorwärtssprung macht Backoffs früher
+   fällig, ein Rückwärtssprung verzögert sie. Exactly-once-Integrität hängt seit der Wasserstand-
+   Korrektur nicht mehr von der Uhr ab; die Kadenzabhängigkeit ist für Kalenderzeiten strukturell
+   nur bedingt vermeidbar.
 
 ## Ergebnis des Selbstreviews
 

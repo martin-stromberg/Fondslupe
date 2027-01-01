@@ -196,6 +196,84 @@
 - Datenbankfehler liefern 503 `FUND_STORE_UNAVAILABLE` ohne vorgetäuschten Fachzustand,
 - Enum-/Wire-State-Coverage für die neuen Zustände ist explizit abgesichert.
 
+
+## Nachschärfungen der unabhängigen Abnahme, Durchlauf 2 (R1-R3)
+
+### R1 — Exactly-once-Korrelation ohne Zeitstempelvergleich
+
+`ValidationRejectionPersistedAfterBackwardsClockJump_IsStillAdoptedThroughTheWatermark`
+
+- Nachbau der Prüfer-Probe: Claim bei T, dann System-UTC um zwei Minuten zurückgesetzt, dann die
+  Validierungsverwerfung durable gemacht — `occurred_utc` liegt nachgewiesen vor `started_utc`.
+- Die Recovery adoptiert die Verwerfung trotzdem terminal (`failed`, `reference-date-too-old`,
+  ein Versuch, geplanter Wiederanlauf), weil die Korrelation ausschließlich über den beim Claim
+  atomar erfassten append-only Ereignis-Wasserstand läuft.
+- Kein zweiter Adapteraufruf, kein zweites Validierungsereignis, kein Zurück in die Queue.
+
+`ValidationRejectionOfPreviousAttempt_IsNeverAdoptedByLaterAttemptEvenWithForwardsClockJump`
+
+- Die Verwerfung eines früheren Versuchs wird auch nach einem simulierten Zeitsprung um ein Jahr
+  niemals dem neuen Versuch zugeordnet — der neue Claim erfasst einen frischen Wasserstand.
+
+### R2 — Ordentliche Shutdowns in der Unterbrechungsbegrenzung
+
+`OrderlyShutdownRequeues_CountIntoTheSameBoundedInterruptionSeriesAndStopAtFive`
+
+- Nachbau der 10-Generationen-Probe: zehn Generationen aus Claim plus ordentlichem Shutdown-Requeue.
+- Ergebnis: genau fünf Ausführungen, Backoff-Leiter sofort/5min/15min/1h, die fünfte Unterbrechung
+  schließt terminal mit `crash-recovery-attempts-exhausted` und `retry_exhausted`; kein Rearm auch
+  nach 30 simulierten Tagen.
+
+`OrderlyShutdownRequeue_OfSingleInterruption_IsImmediateAndHonestlyCoded`
+
+- einzelne Shutdown-Unterbrechung bleibt sofort wiederanlauffähig, trägt aber ehrlich
+  `host-shutdown-during-retrieval` und zählt in der Unterbrechungsserie.
+
+### R3 — Worker-Resilienz gegen transiente SQLite-Fehler
+
+`WorkerSurvivesTransientDatabaseLockSaturationAndResumesAfterRelease`
+
+- die Datenbank wird über eine zweite Verbindung dauerhaft schreibgesperrt (Busy-Timeout im Test
+  auf eine Sekunde verkürzt); der echte Worker wird gestartet.
+- Während der Saturierung faultiert der Worker-Task nicht; der Host bliebe stabil.
+- Nach Freigabe der Sperre erreicht derselbe durable Job ohne manuellen Eingriff seinen terminalen
+  Zustand.
+
+`DatabaseUsesWriteAheadLoggingAndAttemptCorrelationMigration`
+
+- `PRAGMA journal_mode` ist `wal`; Spalte `validation_event_high_watermark` existiert; sieben
+  Migrationen angewendet.
+
+### Gehärtete Testinfrastruktur
+
+`ProcessKillDuringWriteTransaction_LeavesNoHalfWrittenValidSnapshotAndDatabaseRecovers`
+
+- beobachtet die offene Schreibtransaktion der Probe jetzt journalmodus-unabhängig über eine
+  konkurrierende `BEGIN IMMEDIATE`-Lock-Probe statt über die Rollback-Journaldatei, die es im
+  WAL-Modus nicht mehr gibt.
+
+`ProcessKillDuringIssuerRetrieval_RecoversSameDurableJobWithoutDuplicateOrMassRetrieval`
+
+- der Einmal-Assert auf den recovered `queued`-Zustand nach dem Kill eines externen Prozesses ist
+  jetzt ein begrenztes Warten auf denselben durable Zustand (prä-existente OS-Teardown-Race, in
+  Wiederholungsläufen sowohl vor als auch nach der Korrektur gelegentlich sichtbar).
+
+`UnsupportedIssuer_ConvergesToStableUnsupportedWithoutGatewayUseOrFollowupFragility`
+
+- bleibt unverändert; die zugrunde liegende prä-existente Erst-Response-Race ist jetzt
+  implementierungsseitig beseitigt: die erste Antwort einer registrierenden Anfrage wertet die
+  Registrierungszeitpunkt-Fakten aus statt erneut mutable Kernzustände zu lesen.
+
+## Aktualisierte Gesamtergebnisse nach den R1-R3-Nachschärfungen
+
+| Prüfung | Ergebnis |
+|---|---|
+| `dotnet test --configuration Debug` | **372/372 bestanden**, 0 übersprungen, 0 fehlgeschlagen |
+| `dotnet test --configuration Release` | **372/372 bestanden**, 0 übersprungen, 0 fehlgeschlagen |
+| `dotnet test --configuration Release --collect:"XPlat Code Coverage"` | **372/372 bestanden**; Line-Coverage **90,55 %**, Branch-Coverage **78,38 %** |
+| `dotnet format --verify-no-changes --no-restore` | erfolgreich, keine Abweichungen |
+| `npm run test:release` | **33/33 bestanden** |
+
 ## Fehlerhistorie des Implementierungslaufs
 
 Der erste fokussierte Lauf zeigte vier Fehler. Ursachen und Behebung:

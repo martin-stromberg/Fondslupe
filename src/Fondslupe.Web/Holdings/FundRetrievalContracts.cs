@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Fondslupe.Web.Adapters;
+using Microsoft.Data.Sqlite;
 
 namespace Fondslupe.Web.Holdings;
 
@@ -97,16 +98,15 @@ public sealed class InitialFundRetrievalHostedService : BackgroundService
         // when execution is paused: a newly serving host must neither report a stale durable running
         // row as if the crashed worker were still executing nor hide durable queue facts. The disabled
         // option only pauses issuer execution below; it never deletes or falsifies queue facts.
-        var recovered = _jobs.RecoverInterruptedJobs();
-        var backfilled = _jobs.EnqueueMissingJobsForRegisteredFunds();
-        var rearmedAtStartup = _jobs.RearmDueFailedJobs();
-        if (recovered > 0 || backfilled > 0 || rearmedAtStartup > 0)
+        try
         {
-            _logger.LogInformation(
-                "Initial fund retrieval startup recovered {RecoveredJobs} interrupted jobs, backfilled {BackfilledJobs} pre-existing registrations and re-armed {RearmedJobs} due failed jobs.",
-                recovered,
-                backfilled,
-                rearmedAtStartup);
+            RunStartupTransitions();
+        }
+        catch (SqliteException exception) when (IsTransientPersistenceFailure(exception))
+        {
+            // A transiently locked database at process start must not stop the host: every startup
+            // transition is idempotent and is retried by the resilient worker loop below.
+            _logger.LogWarning(exception, "Initial fund retrieval startup transitions hit a transiently locked database; the worker loop retries them.");
         }
 
         if (!_options.Enabled)
@@ -124,40 +124,100 @@ public sealed class InitialFundRetrievalHostedService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var rearmed = _jobs.RearmDueFailedJobs();
-            if (rearmed > 0)
+            bool waitForNextPoll;
+            try
             {
-                _logger.LogInformation("Initial fund retrieval re-armed {RearmedJobs} failed jobs whose controlled backoff had elapsed.", rearmed);
+                waitForNextPoll = await RunWorkerIterationAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (SqliteException exception) when (IsTransientPersistenceFailure(exception))
+            {
+                // Transient persistence failure (SQLITE_BUSY/SQLITE_LOCKED beyond the busy timeout):
+                // no retry loop inside the poll cycle, because the 30-second busy timeout already is
+                // the inline waiting budget and the durable job row cannot be lost. The iteration is
+                // deferred to the next regular poll; any job row orphaned in the running state by the
+                // interrupted transition is recovered at the top of that next iteration. The host
+                // process stays stable instead of being stopped by an unhandled BackgroundService
+                // exception.
+                _logger.LogWarning(exception, "Initial fund retrieval hit a transient database lock; the iteration is deferred to the next poll cycle.");
+                waitForNextPoll = true;
             }
 
-            var job = _jobs.ClaimNextQueued();
-            if (job is null)
+            if (!waitForNextPoll)
             {
-                try
-                {
-                    await WaitForWakeupOrDueScanAsync(stoppingToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
                 continue;
             }
 
-            if (_snapshots.GetLatestValidSnapshot(job.Isin) is not null)
+            try
             {
-                // Crash window or independent import: the durable job may still be queued/running,
-                // but the factual initial-retrieval goal already exists. Closing the job without a
-                // second issuer request avoids an avoidable duplicate network call.
-                _jobs.MarkSucceeded(job.Id, null);
-                _logger.LogInformation("Initial retrieval job {JobId} for {FundIsin} was closed because a valid snapshot already existed.", job.Id, job.Isin);
-                continue;
+                await WaitForWakeupOrDueScanAsync(stoppingToken).ConfigureAwait(false);
             }
-
-            await ExecuteJobAsync(job, stoppingToken).ConfigureAwait(false);
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
     }
+
+    private void RunStartupTransitions()
+    {
+        var recovered = _jobs.RecoverInterruptedJobs();
+        var backfilled = _jobs.EnqueueMissingJobsForRegisteredFunds();
+        var rearmedAtStartup = _jobs.RearmDueFailedJobs();
+        if (recovered > 0 || backfilled > 0 || rearmedAtStartup > 0)
+        {
+            _logger.LogInformation(
+                "Initial fund retrieval startup recovered {RecoveredJobs} interrupted jobs, backfilled {BackfilledJobs} pre-existing registrations and re-armed {RearmedJobs} due failed jobs.",
+                recovered,
+                backfilled,
+                rearmedAtStartup);
+        }
+    }
+
+    /// <summary>
+    /// Executes one serialized worker iteration and returns true when the loop should wait for the
+    /// next wakeup/poll deadline, false when work was performed and the next iteration may start
+    /// immediately. Recovery runs at the top of every iteration, not only at startup: this worker is
+    /// the single serialized executor, therefore any durable running row observed between iterations
+    /// is necessarily orphaned — including rows orphaned by a transient persistence failure that
+    /// interrupted the previous transition — and must re-enter the bounded interruption policy
+    /// instead of hanging until the next process restart.
+    /// </summary>
+    private async Task<bool> RunWorkerIterationAsync(CancellationToken stoppingToken)
+    {
+        var recovered = _jobs.RecoverInterruptedJobs();
+        if (recovered > 0)
+        {
+            _logger.LogInformation("Initial fund retrieval recovered {RecoveredJobs} orphaned interrupted jobs.", recovered);
+        }
+
+        var rearmed = _jobs.RearmDueFailedJobs();
+        if (rearmed > 0)
+        {
+            _logger.LogInformation("Initial fund retrieval re-armed {RearmedJobs} failed jobs whose controlled backoff had elapsed.", rearmed);
+        }
+
+        var job = _jobs.ClaimNextQueued();
+        if (job is null)
+        {
+            return true;
+        }
+
+        if (_snapshots.GetLatestValidSnapshot(job.Isin) is not null)
+        {
+            // Crash window or independent import: the durable job may still be queued/running,
+            // but the factual initial-retrieval goal already exists. Closing the job without a
+            // second issuer request avoids an avoidable duplicate network call.
+            _jobs.MarkSucceeded(job.Id, null);
+            _logger.LogInformation("Initial retrieval job {JobId} for {FundIsin} was closed because a valid snapshot already existed.", job.Id, job.Isin);
+            return false;
+        }
+
+        await ExecuteJobAsync(job, stoppingToken).ConfigureAwait(false);
+        return false;
+    }
+
+    private static bool IsTransientPersistenceFailure(SqliteException exception)
+        => exception.SqliteErrorCode is 5 or 6;
 
     private async Task WaitForWakeupOrDueScanAsync(CancellationToken stoppingToken)
     {

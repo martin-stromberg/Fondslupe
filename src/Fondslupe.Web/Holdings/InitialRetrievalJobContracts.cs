@@ -36,8 +36,13 @@ public enum InitialRetrievalJobState
 /// <param name="AdapterName">Adapter that executed the retrieval, when resolution reached one.</param>
 /// <param name="NextRetryAtUtc">Earliest automatic retry/recovery time of this job, or null when execution is immediately due or no retry is planned.</param>
 /// <param name="ConsecutiveFailures">Number of consecutive controlled retrieval/validation failures in the current retry chain.</param>
-/// <param name="ConsecutiveCrashRecoveries">Number of consecutive crash recoveries without a controlled outcome.</param>
+/// <param name="ConsecutiveCrashRecoveries">Number of consecutive interrupted executions (crashes or orderly shutdowns) without a controlled outcome.</param>
 /// <param name="RetryExhausted">Whether the documented retry policy has definitively stopped automatic re-arming.</param>
+/// <param name="ValidationEventHighWatermark">
+/// Append-only validation-event high watermark captured atomically with the running transition.
+/// Because event ids are strictly monotonic and the table is insert-only, exactly the events with a
+/// higher id can belong to the current attempt; correlation never depends on the wall clock.
+/// </param>
 public sealed record FundInitialRetrievalJob(
     long Id,
     long FundId,
@@ -54,7 +59,8 @@ public sealed record FundInitialRetrievalJob(
     DateTimeOffset? NextRetryAtUtc,
     int ConsecutiveFailures,
     int ConsecutiveCrashRecoveries,
-    bool RetryExhausted);
+    bool RetryExhausted,
+    long ValidationEventHighWatermark);
 
 /// <summary>Result of the idempotent scheduling boundary.</summary>
 /// <param name="Created">Whether this call created the durable job; false means the pre-existing deduplicated job was retained.</param>

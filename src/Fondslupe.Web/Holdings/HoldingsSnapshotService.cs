@@ -32,6 +32,24 @@ public sealed class HoldingsSnapshotService
     {
         using var connection = _database.OpenConnection();
         connection.Open();
+
+        // Read fast path: API reads call EnsureFund without issuer attachment for an already
+        // registered ISIN. Without this pure read, every reading API call would open a write
+        // transaction and execute a conflicting INSERT, turning pure readers into real write
+        // competitors under parallel load. The write transaction below still owns the creation
+        // race through the unique key when two registrations of a genuinely new ISIN collide.
+        if (issuerKey is null)
+        {
+            using var probe = connection.CreateCommand();
+            probe.CommandText = "SELECT id FROM funds WHERE isin = $isin COLLATE NOCASE;";
+            probe.Parameters.AddWithValue("$isin", NormalizeIsin(isin));
+            var existing = probe.ExecuteScalar();
+            if (existing is not null and not DBNull)
+            {
+                return (long)existing;
+            }
+        }
+
         using var transaction = connection.BeginTransaction(deferred: false);
         var fundId = EnsureFundInTransaction(connection, transaction, isin, issuerKey, issuerDisplayName, _timeProvider.GetUtcNow());
         transaction.Commit();
@@ -208,14 +226,16 @@ public sealed class HoldingsSnapshotService
         return events;
     }
 
-    /// <summary>Returns the newest rejected validation event of an ISIN at or after a durable job-attempt start.</summary>
+    /// <summary>Returns the newest rejected validation event of an ISIN above the attempt's append-only high watermark.</summary>
     /// <remarks>
-    /// The lower-bound comparison is part of the attempt correlation: validation events that predate
-    /// the current durable job attempt — including pre-lazy-loading historical rejections — must never
-    /// be interpreted as the result of that attempt. Because one job row is executed serially, a rejection
-    /// at or after the running attempt's start can only belong to that attempt.
+    /// The id comparison is the structural attempt correlation: validation events at or below the
+    /// watermark captured atomically with the running transition — including pre-lazy-loading
+    /// historical rejections — can never belong to the current attempt, because event ids are
+    /// strictly monotonic and the table is insert-only. Correlation deliberately never compares
+    /// wall-clock timestamps: a backwards jumping system UTC must not be able to hide a durable
+    /// terminal outcome and cause a second issuer request for the same attempt.
     /// </remarks>
-    public SnapshotValidationEventRecord? GetLatestRejectedValidationEventSince(string isin, DateTimeOffset sinceUtc)
+    public SnapshotValidationEventRecord? GetLatestRejectedValidationEventAfterId(string isin, long afterEventId)
     {
         using var connection = _database.OpenConnection();
         connection.Open();
@@ -227,12 +247,12 @@ public sealed class HoldingsSnapshotService
             JOIN funds f ON f.id = e.fund_id
             WHERE f.isin = $isin COLLATE NOCASE
               AND e.outcome = 'rejected'
-              AND e.occurred_utc >= $sinceUtc
+              AND e.id > $afterEventId
             ORDER BY e.id DESC
             LIMIT 1;
             """;
         command.Parameters.AddWithValue("$isin", NormalizeIsin(isin));
-        command.Parameters.AddWithValue("$sinceUtc", sinceUtc.ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$afterEventId", afterEventId);
         using var reader = command.ExecuteReader();
         if (!reader.Read())
         {

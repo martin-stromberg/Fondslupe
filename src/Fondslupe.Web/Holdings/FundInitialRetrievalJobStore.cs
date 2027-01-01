@@ -78,7 +78,8 @@ public sealed class FundInitialRetrievalJobStore
         command.CommandText = """
             SELECT j.id, j.fund_id, f.isin, j.state, j.created_utc, j.updated_utc, j.started_utc, j.finished_utc,
                    j.attempts, j.last_error_code, j.last_error_message, j.adapter_name,
-                   j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted
+                   j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted,
+                   j.validation_event_high_watermark
             FROM fund_initial_retrieval_jobs j
             JOIN funds f ON f.id = j.fund_id
             WHERE f.isin = $isin COLLATE NOCASE;
@@ -105,7 +106,8 @@ public sealed class FundInitialRetrievalJobStore
             command.CommandText = """
                 SELECT j.id, j.fund_id, f.isin, j.state, j.created_utc, j.updated_utc, j.started_utc, j.finished_utc,
                        j.attempts, j.last_error_code, j.last_error_message, j.adapter_name,
-                       j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted
+                       j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted,
+                   j.validation_event_high_watermark
                 FROM fund_initial_retrieval_jobs j
                 JOIN funds f ON f.id = j.fund_id
                 WHERE j.state = 'running'
@@ -122,9 +124,7 @@ public sealed class FundInitialRetrievalJobStore
         var recovered = 0;
         foreach (var job in runningJobs)
         {
-            var rejection = job.StartedAtUtc is { } startedAtUtc
-                ? _snapshots.GetLatestRejectedValidationEventSince(job.Isin, startedAtUtc)
-                : null;
+            var rejection = _snapshots.GetLatestRejectedValidationEventAfterId(job.Isin, job.ValidationEventHighWatermark);
             if (rejection is not null)
             {
                 // The import transaction already committed a durable terminal validation fact before
@@ -140,15 +140,11 @@ public sealed class FundInitialRetrievalJobStore
                 continue;
             }
 
-            var crashRecoveries = job.ConsecutiveCrashRecoveries + 1;
-            if (crashRecoveries >= MaxConsecutiveCrashRecoveries)
-            {
-                MarkCrashRecoveryExhausted(job.Id, now);
-                recovered++;
-                continue;
-            }
-
-            RequeueRecoveredJob(job.Id, crashRecoveries, now);
+            ApplyInterruptionPolicy(
+                job.Id,
+                now,
+                "process-restart-during-retrieval",
+                "The process stopped while this job was running; the same durable job was requeued under the bounded interruption policy.");
             recovered++;
         }
 
@@ -191,25 +187,41 @@ public sealed class FundInitialRetrievalJobStore
         using var transaction = connection.BeginTransaction(deferred: false);
 
         long? jobId = null;
+        long? fundId = null;
         using (var select = connection.CreateCommand())
         {
             select.Transaction = transaction;
             select.CommandText = """
-                SELECT id FROM fund_initial_retrieval_jobs
+                SELECT id, fund_id FROM fund_initial_retrieval_jobs
                 WHERE state = 'queued'
                   AND (next_retry_at_utc IS NULL OR next_retry_at_utc <= $utc)
                 ORDER BY id
                 LIMIT 1;
                 """;
             select.Parameters.AddWithValue("$utc", FormatUtc(now));
-            var value = select.ExecuteScalar();
-            if (value is null or DBNull)
+            using var reader = select.ExecuteReader();
+            if (!reader.Read())
             {
                 transaction.Commit();
                 return null;
             }
 
-            jobId = (long)value;
+            jobId = reader.GetInt64(0);
+            fundId = reader.GetInt64(1);
+        }
+
+        // Attempt correlation watermark: snapshot validation events are append-only with strictly
+        // monotonic ids and inserts require the write lock this immediate transaction already holds,
+        // therefore no event of the attempt starting after this commit can ever receive an id at or
+        // below the maximum visible here. Recovery correlates structurally over this watermark and
+        // never over the wall clock, which may jump backwards.
+        long watermark = 0;
+        using (var highWatermark = connection.CreateCommand())
+        {
+            highWatermark.Transaction = transaction;
+            highWatermark.CommandText = "SELECT COALESCE(MAX(id), 0) FROM snapshot_validation_events WHERE fund_id = $fundId;";
+            highWatermark.Parameters.AddWithValue("$fundId", fundId.Value);
+            watermark = (long)(highWatermark.ExecuteScalar() ?? 0L);
         }
 
         using (var update = connection.CreateCommand())
@@ -218,10 +230,11 @@ public sealed class FundInitialRetrievalJobStore
             update.CommandText = """
                 UPDATE fund_initial_retrieval_jobs
                 SET state = 'running', started_utc = $utc, updated_utc = $utc, attempts = attempts + 1,
-                    next_retry_at_utc = NULL
+                    next_retry_at_utc = NULL, validation_event_high_watermark = $watermark
                 WHERE id = $id AND state = 'queued';
                 """;
             update.Parameters.AddWithValue("$utc", FormatUtc(now));
+            update.Parameters.AddWithValue("$watermark", watermark);
             update.Parameters.AddWithValue("$id", jobId.Value);
             if (update.ExecuteNonQuery() != 1)
             {
@@ -305,65 +318,93 @@ public sealed class FundInitialRetrievalJobStore
     public void MarkUnsupported(long jobId, string reason)
         => MarkTerminal(jobId, InitialRetrievalJobState.Unsupported, reason, "No adapter explicitly supports this ISIN.", null);
 
-    /// <summary>Returns a currently running job to queued without creating a second job.</summary>
+    /// <summary>
+    /// Returns a currently running job to queued without creating a second job. An orderly shutdown
+    /// interrupts the execution exactly like a crash does — the issuer retrieval itself neither knows
+    /// nor cares how the host disappeared — therefore the same bounded interruption series with the
+    /// same backoff ladder and the same five-interruption ceiling applies.
+    /// </summary>
     public void RequeueRunning(long jobId)
     {
         var now = _timeProvider.GetUtcNow();
-        using var connection = _database.OpenConnection();
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE fund_initial_retrieval_jobs
-            SET state = 'queued', updated_utc = $utc
-            WHERE id = $id AND state = 'running';
-            """;
-        command.Parameters.AddWithValue("$utc", FormatUtc(now));
-        command.Parameters.AddWithValue("$id", jobId);
-        command.ExecuteNonQuery();
+        ApplyInterruptionPolicy(
+            jobId,
+            now,
+            "host-shutdown-during-retrieval",
+            "The host shut down orderly while this job was running; the same durable job was requeued under the bounded interruption policy.");
     }
 
-    private void RequeueRecoveredJob(long jobId, int crashRecoveries, DateTimeOffset now)
-    {
-        var backoff = CrashRecoveryBackoffs[Math.Min(crashRecoveries, CrashRecoveryBackoffs.Length) - 1];
-        var nextRetryAt = backoff == TimeSpan.Zero ? (DateTimeOffset?)null : now.Add(backoff);
-        using var connection = _database.OpenConnection();
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE fund_initial_retrieval_jobs
-            SET state = 'queued', updated_utc = $utc, finished_utc = NULL,
-                last_error_code = 'process-restart-during-retrieval',
-                last_error_message = 'The process stopped while this job was running; the same durable job was requeued under the bounded crash-recovery policy.',
-                consecutive_crash_recoveries = $crashRecoveries,
-                next_retry_at_utc = $nextRetryAt
-            WHERE id = $id AND state = 'running';
-            """;
-        command.Parameters.AddWithValue("$utc", FormatUtc(now));
-        command.Parameters.AddWithValue("$crashRecoveries", crashRecoveries);
-        command.Parameters.AddWithValue("$nextRetryAt", nextRetryAt is { } retryAt ? (object)FormatUtc(retryAt) : DBNull.Value);
-        command.Parameters.AddWithValue("$id", jobId);
-        command.ExecuteNonQuery();
-    }
-
-    private void MarkCrashRecoveryExhausted(long jobId, DateTimeOffset now)
+    /// <summary>
+    /// Applies the shared bounded interruption policy atomically: the first interrupted execution is
+    /// requeued immediately, repeated interruptions are progressively delayed (5min/15min/1h) and the
+    /// fifth consecutive interruption closes the job terminally instead of re-executing it without
+    /// bound. Controlled terminal outcomes reset the series. A job that is no longer running is
+    /// untouched, so a late shutdown signal can never resurrect a durably closed attempt.
+    /// </summary>
+    private void ApplyInterruptionPolicy(long jobId, DateTimeOffset now, string errorCode, string errorMessage)
     {
         using var connection = _database.OpenConnection();
         connection.Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+
+        int? interrupted = null;
+        using (var read = connection.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = "SELECT consecutive_crash_recoveries FROM fund_initial_retrieval_jobs WHERE id = $id AND state = 'running';";
+            read.Parameters.AddWithValue("$id", jobId);
+            var value = read.ExecuteScalar();
+            if (value is not null and not DBNull)
+            {
+                interrupted = Convert.ToInt32(value, CultureInfo.InvariantCulture);
+            }
+        }
+
+        if (interrupted is null)
+        {
+            transaction.Commit();
+            return;
+        }
+
+        var interruptions = interrupted.Value + 1;
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE fund_initial_retrieval_jobs
-            SET state = 'failed', updated_utc = $utc, finished_utc = $utc,
-                last_error_code = 'crash-recovery-attempts-exhausted',
-                last_error_message = 'The process repeatedly stopped while this job was running; automatic crash recovery stopped after five interrupted attempts.',
-                consecutive_crash_recoveries = $crashRecoveries,
-                next_retry_at_utc = NULL,
-                retry_exhausted = 1
-            WHERE id = $id AND state = 'running';
-            """;
+        command.Transaction = transaction;
+        if (interruptions >= MaxConsecutiveCrashRecoveries)
+        {
+            command.CommandText = """
+                UPDATE fund_initial_retrieval_jobs
+                SET state = 'failed', updated_utc = $utc, finished_utc = $utc,
+                    last_error_code = 'crash-recovery-attempts-exhausted',
+                    last_error_message = 'The host repeatedly stopped while this job was running; automatic recovery stopped after five interrupted attempts, whether crash or orderly shutdown.',
+                    consecutive_crash_recoveries = $crashRecoveries,
+                    next_retry_at_utc = NULL,
+                    retry_exhausted = 1
+                WHERE id = $id AND state = 'running';
+                """;
+        }
+        else
+        {
+            var backoff = CrashRecoveryBackoffs[Math.Min(interruptions, CrashRecoveryBackoffs.Length) - 1];
+            var nextRetryAt = backoff == TimeSpan.Zero ? (DateTimeOffset?)null : now.Add(backoff);
+            command.CommandText = """
+                UPDATE fund_initial_retrieval_jobs
+                SET state = 'queued', updated_utc = $utc, finished_utc = NULL,
+                    last_error_code = $errorCode,
+                    last_error_message = $errorMessage,
+                    consecutive_crash_recoveries = $crashRecoveries,
+                    next_retry_at_utc = $nextRetryAt
+                WHERE id = $id AND state = 'running';
+                """;
+            command.Parameters.AddWithValue("$errorCode", errorCode);
+            command.Parameters.AddWithValue("$errorMessage", errorMessage);
+            command.Parameters.AddWithValue("$nextRetryAt", nextRetryAt is { } retryAt ? (object)FormatUtc(retryAt) : DBNull.Value);
+        }
+
         command.Parameters.AddWithValue("$utc", FormatUtc(now));
-        command.Parameters.AddWithValue("$crashRecoveries", MaxConsecutiveCrashRecoveries);
+        command.Parameters.AddWithValue("$crashRecoveries", interruptions);
         command.Parameters.AddWithValue("$id", jobId);
         command.ExecuteNonQuery();
+        transaction.Commit();
     }
 
     private int ReadConsecutiveFailures(long jobId)
@@ -413,7 +454,8 @@ public sealed class FundInitialRetrievalJobStore
         command.CommandText = """
             SELECT j.id, j.fund_id, f.isin, j.state, j.created_utc, j.updated_utc, j.started_utc, j.finished_utc,
                    j.attempts, j.last_error_code, j.last_error_message, j.adapter_name,
-                   j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted
+                   j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted,
+                   j.validation_event_high_watermark
             FROM fund_initial_retrieval_jobs j
             JOIN funds f ON f.id = j.fund_id
             WHERE j.fund_id = $fundId;
@@ -430,7 +472,8 @@ public sealed class FundInitialRetrievalJobStore
         command.CommandText = """
             SELECT j.id, j.fund_id, f.isin, j.state, j.created_utc, j.updated_utc, j.started_utc, j.finished_utc,
                    j.attempts, j.last_error_code, j.last_error_message, j.adapter_name,
-                   j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted
+                   j.next_retry_at_utc, j.consecutive_failures, j.consecutive_crash_recoveries, j.retry_exhausted,
+                   j.validation_event_high_watermark
             FROM fund_initial_retrieval_jobs j
             JOIN funds f ON f.id = j.fund_id
             WHERE j.id = $jobId;
@@ -458,7 +501,8 @@ public sealed class FundInitialRetrievalJobStore
             reader.IsDBNull(12) ? null : ParseUtc(reader.GetString(12)),
             reader.GetInt32(13),
             reader.GetInt32(14),
-            reader.GetInt32(15) != 0);
+            reader.GetInt32(15) != 0,
+            reader.GetInt64(16));
     }
 
     private static string FormatUtc(DateTimeOffset value) => value.ToString("O", CultureInfo.InvariantCulture);

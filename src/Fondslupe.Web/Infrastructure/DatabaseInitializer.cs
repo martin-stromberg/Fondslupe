@@ -56,12 +56,39 @@ public sealed class DatabaseInitializer
         using var connection = OpenConnection();
         connection.Open();
         ApplyMigrations(connection);
+
+        // Write-ahead logging is a persistent property of the database file: once enabled, every
+        // later connection benefits. In WAL mode readers never block behind the single writer and
+        // the writer is not blocked by readers, which removes most of the reader/writer lock
+        // contention the lazy-retrieval worker and concurrent API reads would otherwise create.
+        // The busy timeout itself stays at the Microsoft.Data.Sqlite default of 30 seconds; short
+        // residual write/write collisions are absorbed there and longer saturation is handled
+        // transiently by the worker instead of stopping the host.
+        using (var wal = connection.CreateCommand())
+        {
+            wal.CommandText = "PRAGMA journal_mode=WAL;";
+            wal.ExecuteScalar();
+        }
     }
 
-    /// <summary>Opens a new connection to the operational database.</summary>
+    /// <summary>
+    /// Opens a new connection to the operational database. The busy timeout is applied by
+    /// Microsoft.Data.Sqlite through the default-timeout keyword: short write/write collisions are
+    /// absorbed inside the database layer instead of surfacing as errors. Thirty seconds matches the
+    /// observed operational behavior and remains the default; it is configurable mainly so bounded
+    /// tests and unusual host environments can deliberately shorten or lengthen the waiting budget.
+    /// Longer-lasting saturation is not papered over here — it surfaces transiently and is handled
+    /// resiliently by the worker.
+    /// </summary>
     public SqliteConnection OpenConnection()
     {
-        return new SqliteConnection($"Data Source={GetDatabasePath()};Pooling=False;Foreign Keys=True");
+        var busyTimeoutSeconds = 30;
+        if (int.TryParse(_configuration["Fondslupe:DatabaseBusyTimeoutSeconds"], out var configured))
+        {
+            busyTimeoutSeconds = Math.Clamp(configured, 1, 600);
+        }
+
+        return new SqliteConnection($"Data Source={GetDatabasePath()};Pooling=False;Foreign Keys=True;Default Timeout={busyTimeoutSeconds}");
     }
 
     private void ApplyMigrations(SqliteConnection connection)
@@ -296,6 +323,22 @@ public sealed class DatabaseInitializer
 
                 CREATE INDEX IF NOT EXISTS ix_fund_initial_retrieval_jobs_retry_due
                     ON fund_initial_retrieval_jobs (state, retry_exhausted, next_retry_at_utc);
+                """),
+            (7, "0007-attempt-correlation-watermark", """
+                ALTER TABLE fund_initial_retrieval_jobs
+                    ADD COLUMN validation_event_high_watermark INTEGER NOT NULL DEFAULT 0 CHECK (validation_event_high_watermark >= 0);
+
+                -- Jobs running across this upgrade can no longer correlate their dead attempt's
+                -- validation outcome. Treating every already persisted event as pre-attempt is the
+                -- conservative direction: the attempt is re-executed under the bounded interruption
+                -- policy instead of a possibly unrelated historical rejection being falsely adopted.
+                UPDATE fund_initial_retrieval_jobs
+                SET validation_event_high_watermark = (
+                    SELECT COALESCE(MAX(e.id), 0)
+                    FROM snapshot_validation_events e
+                    WHERE e.fund_id = fund_initial_retrieval_jobs.fund_id
+                )
+                WHERE state = 'running';
                 """),
         };
 
