@@ -42,7 +42,11 @@ builder.Services.AddRazorComponents()
 builder.Services.AddSingleton<DatabaseInitializer>();
 builder.Services.AddSingleton(SnapshotValidationOptions.Load(builder.Configuration));
 builder.Services.AddSingleton<HoldingsSnapshotService>();
-builder.Services.AddSingleton<IFundInitialRetrievalScheduler, DisabledFundInitialRetrievalScheduler>();
+builder.Services.AddSingleton(provider => InitialRetrievalOptions.Load(provider.GetRequiredService<IConfiguration>()));
+builder.Services.AddSingleton<FundInitialRetrievalJobStore>();
+builder.Services.AddSingleton<FundInitialRetrievalScheduler>();
+builder.Services.AddSingleton<IFundInitialRetrievalScheduler>(provider => provider.GetRequiredService<FundInitialRetrievalScheduler>());
+builder.Services.AddHostedService<InitialFundRetrievalHostedService>();
 builder.Services.AddSingleton<HttpIssuerEgressGateway>();
 builder.Services.AddSingleton<IIssuerEgressGateway>(provider =>
     new IssuerEgressGatewayProxy(provider.GetRequiredService<HttpIssuerEgressGateway>()));

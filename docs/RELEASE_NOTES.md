@@ -4,6 +4,57 @@ Die maschinell erzeugten, versionsgenauen Release Notes entstehen bei jeder Ver�
 durch die Release-Automation (semantic-release) auf der GitHub-Release-Seite. Diese Datei
 führt die fachlich redaktionellen Notizen je Entwicklungsschritt.
 
+## Unveröffentlicht — Schritt 7: ISIN-API mit Lazy Loading und ehrlichen Zuständen
+
+### Neu
+
+- **Aktive Lazy-Initial-Retrieval-Pipeline:** Die bisher inerte ISIN-API erzeugt bei einer
+  syntaktisch gültigen, datenlosen ISIN genau einen dauerhaft persistierten Erstabrufauftrag
+  und antwortet sofort nicht blockierend. Der HTTP-Request führt niemals selbst den
+  Emittentenabruf aus.
+- **Durable Job-Tabelle mit harter Deduplizierung:** `fund_initial_retrieval_jobs` besitzt
+  einen Unique Key auf `fund_id`. Wiederholte oder parallele API-Anfragen und der
+  Upgrade-Backfill können daher niemals zwei Erstabrufaufträge für denselben Fonds erzeugen.
+- **Ehrliche Zustandsübergänge:** Die API unterscheidet `pending`, `in-progress`, `available`,
+  `stale`, `failed` und `unsupported` aus persistenten Fakten. `positions` und Snapshot-
+  Metadaten bleiben ohne validen Snapshot ausdrücklich `null`; inkonsistente Erfolgs-/Datenlagen
+  werden als Fehler offengelegt statt ergänzt.
+- **Serieller Hintergrund-Worker:** Ein einzelner Worker recovert beim Start unterbrochene
+  `running`-Aufträge, backfillt vor dem Milestone registrierte datenlose Fonds genau einmal
+  und führt Aufträge nacheinander über den Schritt-6-Adapterausführungspfad aus. Terminal
+  fehlgeschlagene Erstabrufe werden nicht implizit als Dauerretry erneut ausgeführt.
+- **Vollständige Belegausgabe:** Status- und Holdings-Antworten enthalten bei validen
+  Snapshots Positionen, Emittenten-Stichtag, tatsächlichen Abrufzeitpunkt, Quelle,
+  Coverage, Content-Hash und die maschinellen Validierungsmetriken des akzeptierten
+  Validierungsereignisses. Optionale Quellfelder bleiben unverändert `null`.
+- **Kontrollierte Fehlerzustände:** Adapter-Timeout, Verbindungsfehler, Formatänderung und
+  Validierungsablehnung erzeugen `failed` mit stabilem Reason-Code und ohne Partialbestand;
+  nicht unterstützte ISIN konvergieren ohne Netzabruf zu stabilem `unsupported`.
+- **Netzunabhängige Vertrags- und Fehlerinjektionstests:** Fixture-Gateway-Barriere,
+  Parallelanfragen, widerrufene Tokens, fehlende Scopes, Upgrade-Backfill, Prozessabbruch
+  nach Registrierung und Prozessabbruch mitten im blockierten Emittentenabruf werden
+  automatisiert geprüft. Dabei entsteht kein externer Netzaufruf.
+- **Konsumenten- und Betriebsdokumentation aktualisiert:** `docs/help/isin-api-vertrag.md`
+  beschreibt Zustände, Reason-Codes, Beispielantworten, Fehlersemantik, Neustart- und
+  Upgradeverhalten; die neue Betriebspause `Fondslupe:InitialRetrieval:Enabled` ist in den
+  Konfigurationsreferenzen dokumentiert.
+
+### Bewusste Grenze dieses Milestones
+
+Der Erstabruf bleibt auf den bisher verifizierten HSBC-Adapterumfang beschränkt. Ein
+regelmäßiger Tageslauf, weitere Emittentenadapter und automatische Issue-Erstellung sind
+weiterhin spätere Schritte. Ein terminaler `failed`-Erstabruf wird aus Datenwahrheitsgründen
+nicht still wiederholt; eine spätere manuelle oder geplante Wiederanlaufstrategie ist bewusst
+nicht Teil dieses Milestones.
+
+### Bekannte ausstehende externe Verifikationen
+
+- Reale einmalige HSBC-Verifikation der ISIN `IE00B4X9L533` auf der Testinstanz nach dem
+  Owner-Merge: Nachweis des geforderten Übergangs `pending` → `available` mit genau einem
+  bewussten Gateway-Abruf, ohne Mehrfach- oder Massenabfragen und mit Prüfung der tatsächlichen
+  Format-/Stichtagslage. Ein kontrollierter `failed`-Zustand wäre eine ehrliche Zwischenfeststellung,
+  aber keine Erfüllung dieses externen Akzeptanznachweises.
+
 ## Unveröffentlicht — Schritt 6: Adapter-SPI und HSBC-Verifikationsadapter
 
 ### Neu

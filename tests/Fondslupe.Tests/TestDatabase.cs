@@ -9,12 +9,9 @@ namespace Fondslupe.Tests;
 
 internal static class TestDatabase
 {
-    public static DatabaseInitializer CreateInitializer(string dataDirectory)
+    public static DatabaseInitializer CreateInitializer(string dataDirectory, IDictionary<string, string?>? additional = null)
     {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Fondslupe:DataDirectory"] = dataDirectory })
-            .Build();
-        return new DatabaseInitializer(configuration, new FakeEnvironment(), NullLogger<DatabaseInitializer>.Instance);
+        return new DatabaseInitializer(CreateConfiguration(dataDirectory, additional), new FakeEnvironment(), NullLogger<DatabaseInitializer>.Instance);
     }
 
     public static IConfiguration CreateConfiguration(string dataDirectory, IDictionary<string, string?>? additional = null)

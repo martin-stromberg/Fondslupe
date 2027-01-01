@@ -94,4 +94,21 @@ public sealed class SnapshotStateTests : TempDirectoryTest
         clock.Advance(TimeSpan.FromHours(24));
         Assert.Equal(FundDataState.Stale, service.GetFundState(SnapshotCoreTestHelpers.DefaultIsin).State);
     }
+
+    [Fact]
+    public void LazyApiStateAndJobEnums_HaveExplicitWireCoverage()
+    {
+        var now = new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        Assert.Equal("in-progress", new FundStateSnapshot("IE00TEST0001", FundDataState.InProgress, "running", now, null, null, null).StateName);
+        Assert.Equal("failed", new FundStateSnapshot("IE00TEST0001", FundDataState.Failed, "failed", now, null, null, null).StateName);
+        Assert.Equal(
+            [
+                InitialRetrievalJobState.Queued,
+                InitialRetrievalJobState.Running,
+                InitialRetrievalJobState.Succeeded,
+                InitialRetrievalJobState.Failed,
+                InitialRetrievalJobState.Unsupported,
+            ],
+            Enum.GetValues<InitialRetrievalJobState>());
+    }
 }
